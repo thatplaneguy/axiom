@@ -6,3 +6,4 @@ data/library/
 .DS_Store
 *.log
 .env
+.tools/
