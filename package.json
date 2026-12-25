@@ -1,0 +1,23 @@
+{
+  "name": "axiom",
+  "productName": "Axiom",
+  "version": "1.0.0",
+  "description": "Axiom — a desktop app for writing on PDFs and notebooks with a pen tablet or mouse, with always-editable annotations and vector PDF export.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "vendor": "node scripts/vendor.js",
+    "postinstall": "node scripts/vendor.js",
+    "smoke": "node scripts/smoke-test.js",
+    "icon": "node scripts/make-icon.js",
+    "package": "node scripts/package-app.js"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "pdfjs-dist": "3.11.174"
+  },
+  "dependencies": {
+    "@cantoo/pdf-lib": "2.11.1"
+  }
+}

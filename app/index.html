@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Axiom</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <header id="chrome">
+      <div class="titlebar">
+        <div class="titlebar-left">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4 4.2 20h3.7L12 10.6 16.1 20h3.7L12 3.4Z"/><path d="M8.3 15.1h7.4"/></svg>
+            </span>
+            <span class="brand-name">Axiom</span>
+          </div>
+          <button id="btn-home" class="btn btn-ghost btn-back" type="button" title="Back to library (⇧⌘L)" aria-label="Back to library">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            <span>Library</span>
+          </button>
+        </div>
+
+        <div class="file-info" id="file-info">
+          <span class="dirty-dot" id="dirty-dot" title="Annotations not saved yet" hidden></span>
+          <span class="file-name" id="file-name">Library</span>
+          <span class="file-kind" id="file-kind" hidden>Notebook</span>
+        </div>
+
+        <div class="titlebar-actions">
+          <button id="btn-open" class="btn btn-ghost" type="button" title="Open PDF (⌘O)" aria-label="Open PDF">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>
+            <span>Open</span>
+          </button>
+          <button id="btn-export" class="btn btn-primary" type="button" title="Export annotated PDF (⌘S)" aria-label="Export annotated PDF" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+            <span id="export-label">Export PDF</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="toolbar" id="toolbar" role="toolbar" aria-label="Annotation tools">
+        <button id="btn-sidebar" class="icon-btn sidebar-toggle is-active" type="button" title="Toggle page thumbnails (⌘\)" aria-label="Toggle page thumbnails" aria-pressed="true" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg>
+        </button>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group tool-group" role="group" aria-label="Tools">
+          <button class="tool-btn is-active" type="button" data-tool="pen" title="Pen — smooth, consistent ink; scribble over ink to erase (P)" aria-pressed="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+            <span>Pen</span>
+          </button>
+          <button class="tool-btn" type="button" data-tool="fineliner" title="Fineliner — crisp constant-width lines (F)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z"/><path d="m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18"/><path d="m2.3 2.3 7.286 7.286"/><circle cx="11" cy="11" r="2"/></svg>
+            <span>Fineliner</span>
+          </button>
+          <button class="tool-btn" type="button" data-tool="highlighter" title="Highlighter — translucent, text stays visible (H)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-9"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+            <span>Highlighter</span>
+          </button>
+          <button class="tool-btn" type="button" data-tool="shape" title="Shapes — rough circles, rectangles and lines snap into clean shapes (S)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="2"/><circle cx="15.5" cy="15.5" r="5.5"/></svg>
+            <span>Shapes</span>
+          </button>
+          <button class="tool-btn" type="button" data-tool="eraser" title="Eraser — removes whole strokes it touches (E)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+            <span>Eraser</span>
+          </button>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group color-group" id="color-group" role="group" aria-label="Colours">
+          <button class="swatch" type="button" data-color="#111827" style="--c:#111827" title="Ink black" aria-label="Ink black"></button>
+          <button class="swatch" type="button" data-color="#1d4ed8" style="--c:#1d4ed8" title="Blue" aria-label="Blue"></button>
+          <button class="swatch" type="button" data-color="#dc2626" style="--c:#dc2626" title="Red" aria-label="Red"></button>
+          <button class="swatch" type="button" data-color="#059669" style="--c:#059669" title="Green" aria-label="Green"></button>
+          <button class="swatch" type="button" data-color="#f59e0b" style="--c:#f59e0b" title="Amber" aria-label="Amber"></button>
+          <button class="swatch" type="button" data-color="#facc15" style="--c:#facc15" title="Yellow" aria-label="Yellow"></button>
+          <button class="swatch" type="button" data-color="#7c3aed" style="--c:#7c3aed" title="Violet" aria-label="Violet"></button>
+          <button class="swatch" type="button" data-color="#db2777" style="--c:#db2777" title="Pink" aria-label="Pink"></button>
+          <label class="swatch swatch-custom" id="custom-swatch" title="Custom colour" style="--c:#111827">
+            <input type="color" id="color-input" value="#111827" aria-label="Custom colour">
+            <span class="swatch-custom-inner" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </span>
+          </label>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group size-group" role="group" aria-label="Stroke size">
+          <span class="size-preview" aria-hidden="true"><span id="size-dot"></span></span>
+          <input type="range" id="size-slider" min="0.5" max="8" step="0.25" value="2" aria-label="Stroke size">
+          <span id="size-value" class="size-value">2 pt</span>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <button id="btn-tool-settings" class="icon-btn settings-toggle" type="button" title="Tool settings — stabilisation, thickness, gestures" aria-label="Tool settings" aria-pressed="false" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h6"/><path d="M14 6h6"/><circle cx="12" cy="6" r="2"/><path d="M4 12h11"/><path d="M19 12h1"/><circle cx="17" cy="12" r="2"/><path d="M4 18h3"/><path d="M11 18h9"/><circle cx="9" cy="18" r="2"/></svg>
+        </button>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group history-group" role="group" aria-label="History">
+          <button id="btn-undo" class="icon-btn" type="button" title="Undo (⌘Z)" aria-label="Undo" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+          </button>
+          <button id="btn-redo" class="icon-btn" type="button" title="Redo (⇧⌘Z)" aria-label="Redo" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+          </button>
+          <button id="btn-clear" class="icon-btn" type="button" title="Clear annotations on the current page" aria-label="Clear annotations on the current page" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
+          </button>
+        </div>
+
+        <span class="toolbar-spacer"></span>
+
+        <div class="group zoom-group" role="group" aria-label="Zoom">
+          <button id="btn-zoom-out" class="icon-btn" type="button" title="Zoom out (⌘−)" aria-label="Zoom out" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+          <span id="zoom-label" class="zoom-label" title="Zoom level">100%</span>
+          <button id="btn-zoom-in" class="icon-btn" type="button" title="Zoom in (⌘+)" aria-label="Zoom in" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+          </button>
+          <button id="btn-fit" class="icon-btn fit-btn" type="button" title="Fit page width to window (⌘0)" aria-label="Fit width" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><path d="M7 12h10"/></svg>
+            <span>Width</span>
+          </button>
+          <button id="btn-fit-page" class="icon-btn fit-btn" type="button" title="Fit whole page to window (⇧⌘0)" aria-label="Fit page" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/><path d="M8.5 12h7"/></svg>
+            <span>Page</span>
+          </button>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group view-group" role="group" aria-label="View modes">
+          <button id="btn-present" class="icon-btn" type="button" title="Rotate &amp; focus — rotates the PDF 90° in fullscreen with a floating pen bar" aria-label="Rotate and focus" aria-pressed="false" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+          </button>
+          <button id="btn-fullscreen" class="icon-btn" type="button" title="Fullscreen view — hides everything except the PDF" aria-label="Fullscreen view" aria-pressed="false" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="shape-bar" hidden aria-label="Shape options">
+        <span class="shape-bar-label">Shape</span>
+        <div class="group shape-kinds" id="shape-kinds" role="group" aria-label="Shape kind">
+          <button class="shape-btn is-active" type="button" data-shape="auto" title="Auto — recognises whatever you draw" aria-pressed="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3l1.9 4.9L17.8 9.8l-4.9 1.9L11 16.6l-1.9-4.9L4.2 9.8l4.9-1.9z"/><path d="M18.5 14.5l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9z"/></svg>
+            <span>Auto</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="line" title="Straight line" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5 19L19 5"/></svg>
+            <span>Line</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="arrow" title="Arrow" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L19 5"/><path d="M10 5h9v9"/></svg>
+            <span>Arrow</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="rect" title="Rectangle or square" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="1"/></svg>
+            <span>Rectangle</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="ellipse" title="Circle or ellipse" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/></svg>
+            <span>Circle</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="triangle" title="Triangle" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5l8.5 15h-17z"/></svg>
+            <span>Triangle</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="diamond" title="Diamond" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8.5 9-8.5 9-8.5-9z"/></svg>
+            <span>Diamond</span>
+          </button>
+          <button class="shape-btn" type="button" data-shape="star" title="Star" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.7 5.7 6.2.8-4.6 4.3 1.2 6.1L12 17.2l-5.5 2.9 1.2-6.1-4.6-4.3 6.2-.8z"/></svg>
+            <span>Star</span>
+          </button>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group shape-style" id="shape-style" role="group" aria-label="Shape style">
+          <button class="seg-btn is-active" type="button" data-fill="0" aria-pressed="true">Outline</button>
+          <button class="seg-btn" type="button" data-fill="1" aria-pressed="false">Shaded</button>
+        </div>
+
+        <span class="shape-tip" id="shape-tip">Draw a rough shape — it snaps to a clean one</span>
+      </div>
+
+      <div id="settings-panel" class="settings-panel" hidden role="dialog" aria-label="Tool settings">
+        <div class="settings-head">
+          <span class="settings-title" id="settings-title">Pen settings</span>
+          <button id="settings-close" class="icon-btn settings-close" type="button" title="Close settings" aria-label="Close settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="settings-body">
+          <div class="setting-row" id="setting-thickness-row">
+            <div class="setting-label">
+              <span>Thickness</span>
+              <span class="setting-value" id="setting-thickness-value">2 pt</span>
+            </div>
+            <input type="range" id="setting-thickness" class="settings-slider" min="0.5" max="8" step="0.25" value="2" aria-label="Thickness">
+          </div>
+          <div class="setting-row" id="setting-stabilization-row">
+            <div class="setting-label">
+              <span>Stabilisation</span>
+              <span class="setting-value" id="setting-stabilization-value">35%</span>
+            </div>
+            <input type="range" id="setting-stabilization" class="settings-slider" min="0" max="100" step="5" value="35" aria-label="Stroke stabilisation">
+            <p class="setting-help" id="setting-stabilization-help">Smooths shaky or fast strokes. Higher values steady the line more.</p>
+          </div>
+          <div class="setting-section" id="setting-gestures">
+            <span class="setting-section-title">Pen gestures</span>
+            <label class="setting-check">
+              <input type="checkbox" id="setting-hold-shape" checked>
+              <span>
+                <strong>Draw &amp; hold to snap shapes</strong>
+                <em>Draw a shape, then hold the pen still for a moment — it becomes a clean shape. Move to keep it freehand.</em>
+              </span>
+            </label>
+            <label class="setting-check">
+              <input type="checkbox" id="setting-scribble-erase" checked>
+              <span>
+                <strong>Scribble to erase</strong>
+                <em>Scratch back and forth over ink to erase the strokes it touches.</em>
+              </span>
+            </label>
+          </div>
+          <p class="setting-empty" id="setting-empty" hidden>Use the thickness slider above to change the eraser size.</p>
+        </div>
+      </div>
+    </header>
+
+    <main id="workspace">
+      <aside id="sidebar" aria-label="Page thumbnails">
+        <div class="sidebar-head">
+          <span class="sidebar-title">Pages</span>
+          <span class="sidebar-count" id="sidebar-count"></span>
+          <button id="btn-sidebar-collapse" class="icon-btn sidebar-collapse" type="button" title="Collapse thumbnails" aria-label="Collapse thumbnails">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg>
+          </button>
+        </div>
+        <div id="thumb-list" class="thumb-list"></div>
+        <div class="sidebar-foot">
+          <button id="btn-add-page" class="btn btn-ghost sidebar-add" type="button" title="Add a new page at the end of this notebook" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            <span>Add page</span>
+          </button>
+        </div>
+      </aside>
+
+      <div id="viewer" tabindex="-1">
+        <div id="pages"></div>
+      </div>
+
+      <section id="home" aria-label="Library">
+        <div class="home-inner">
+          <header class="home-head">
+            <div class="home-heading">
+              <h1>Your library</h1>
+              <p id="home-sub">Pick up where you left off, open a PDF, or start a fresh notebook.</p>
+            </div>
+            <div class="home-actions">
+              <button id="btn-new-notebook" class="btn btn-ghost btn-lg" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
+                <span>New notebook</span>
+              </button>
+              <button id="btn-open-home" class="btn btn-primary btn-lg" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>
+                <span>Open PDF</span>
+              </button>
+            </div>
+          </header>
+
+          <div id="library-grid" class="library-grid" aria-live="polite"></div>
+
+          <div id="library-empty" class="library-empty" hidden>
+            <div class="library-empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>
+            </div>
+            <h2>Your library is empty</h2>
+            <p>Open a PDF or create a lined, squared, graph, dotted or isometric notebook. Anything you open shows up here, so you can jump straight back in.</p>
+          </div>
+        </div>
+      </section>
+
+      <div id="loading" hidden>
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="loading-text">Opening PDF…</p>
+      </div>
+    </main>
+
+    <footer id="statusbar">
+      <span id="page-indicator">Library</span>
+      <span id="tool-hint">Open a PDF or create a notebook to begin</span>
+      <span class="status-keys">P Pen · F Fineliner · H Highlighter · S Shapes · E Eraser · [ ] Size</span>
+    </footer>
+  </div>
+
+  <div id="drop-overlay" hidden>
+    <div class="drop-overlay-inner">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+      <span>Drop PDF to open</span>
+    </div>
+  </div>
+
+  <div id="confirm-overlay" class="modal-overlay" hidden>
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <h2 class="modal-title" id="confirm-title">Are you sure?</h2>
+      <p class="modal-message" id="confirm-message"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="confirm-ok" class="btn btn-danger" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="notebook-overlay" class="modal-overlay" hidden>
+    <div class="modal-card notebook-card" role="dialog" aria-modal="true" aria-labelledby="notebook-heading">
+      <h2 class="modal-title" id="notebook-heading">New notebook</h2>
+      <p class="modal-message">Give it a name and choose the paper you want to write on.</p>
+
+      <label class="field-label" for="notebook-name">Name</label>
+      <input id="notebook-name" class="text-input" type="text" maxlength="80" value="Untitled notebook" autocomplete="off" spellcheck="false">
+
+      <span class="field-label" id="paper-label">Paper</span>
+      <div class="paper-options" id="paper-options" role="radiogroup" aria-labelledby="paper-label">
+        <button class="paper-option is-active" type="button" data-paper="lined" role="radio" aria-checked="true">
+          <span class="paper-preview" aria-hidden="true">
+            <svg viewBox="0 0 64 84" preserveAspectRatio="none">
+              <defs><pattern id="linedPat" width="64" height="10" patternUnits="userSpaceOnUse"><path id="linedPatLine" d="M0 10H64" fill="none" stroke="#c9cff0" stroke-width="1"/></pattern></defs>
+              <rect width="64" height="84" fill="#ffffff"/>
+              <rect width="64" height="84" fill="url(#linedPat)"/>
+              <path d="M15 0V84" stroke="#e7a9bd" stroke-width="1" fill="none"/>
+            </svg>
+          </span>
+          <span class="paper-name">Lined</span>
+          <span class="paper-desc">Ruled lines for notes</span>
+        </button>
+        <button class="paper-option" type="button" data-paper="squared" role="radio" aria-checked="false">
+          <span class="paper-preview" aria-hidden="true">
+            <svg viewBox="0 0 64 84" preserveAspectRatio="none">
+              <defs><pattern id="sqPat" width="8" height="8" patternUnits="userSpaceOnUse"><path id="sqPatLine" d="M8 0H0V8" fill="none" stroke="#c3bce8" stroke-width="0.9"/></pattern></defs>
+              <rect width="64" height="84" fill="#ffffff"/>
+              <rect width="64" height="84" fill="url(#sqPat)"/>
+            </svg>
+          </span>
+          <span class="paper-name">Squared</span>
+          <span class="paper-desc">Grid for maths &amp; diagrams</span>
+        </button>
+        <button class="paper-option" type="button" data-paper="graph" role="radio" aria-checked="false">
+          <span class="paper-preview" aria-hidden="true">
+            <svg viewBox="0 0 64 84" preserveAspectRatio="none">
+              <defs><pattern id="graphPat" width="30" height="30" patternUnits="userSpaceOnUse"><path id="graphPatMinor" d="M6 0V30M12 0V30M18 0V30M24 0V30M0 6H30M0 12H30M0 18H30M0 24H30" fill="none" stroke="#d6d1f0" stroke-width="0.7"/><path id="graphPatMajor" d="M0 0H30M0 0V30" fill="none" stroke="#b0a6dc" stroke-width="1.1"/></pattern></defs>
+              <rect width="64" height="84" fill="#ffffff"/>
+              <rect width="64" height="84" fill="url(#graphPat)"/>
+            </svg>
+          </span>
+          <span class="paper-name">Graph</span>
+          <span class="paper-desc">Fine grid with bold majors</span>
+        </button>
+        <button class="paper-option" type="button" data-paper="dotted" role="radio" aria-checked="false">
+          <span class="paper-preview" aria-hidden="true">
+            <svg viewBox="0 0 64 84" preserveAspectRatio="none">
+              <defs><pattern id="dottedPat" width="8" height="8" patternUnits="userSpaceOnUse"><circle id="dottedPatDot" cx="4" cy="4" r="1" fill="#a79ed6"/></pattern></defs>
+              <rect width="64" height="84" fill="#ffffff"/>
+              <rect width="64" height="84" fill="url(#dottedPat)"/>
+            </svg>
+          </span>
+          <span class="paper-name">Dotted</span>
+          <span class="paper-desc">Dot grid for notes</span>
+        </button>
+        <button class="paper-option" type="button" data-paper="isometric" role="radio" aria-checked="false">
+          <span class="paper-preview" aria-hidden="true">
+            <svg viewBox="0 0 64 84" preserveAspectRatio="none">
+              <defs><pattern id="isoPat" width="9" height="15.59" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.95" fill="#a79ed6"/><circle cx="9" cy="0" r="0.95" fill="#a79ed6"/><circle cx="4.5" cy="7.8" r="0.95" fill="#a79ed6"/></pattern></defs>
+              <rect width="64" height="84" fill="#ffffff"/>
+              <rect width="64" height="84" fill="url(#isoPat)"/>
+            </svg>
+          </span>
+          <span class="paper-name">Isometric</span>
+          <span class="paper-desc">Dot lattice for 3D sketches</span>
+        </button>
+      </div>
+
+      <div class="paper-option-row">
+        <label class="field-label" for="notebook-paper-option" id="notebook-paper-option-label">Spacing</label>
+        <span class="select-wrap">
+          <select id="notebook-paper-option" class="select-input" aria-label="Paper spacing"></select>
+          <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </span>
+      </div>
+
+      <div class="pages-row">
+        <label class="field-label" for="notebook-pages">Starting pages</label>
+        <input id="notebook-pages" class="text-input pages-input" type="number" min="1" max="60" step="1" value="4" inputmode="numeric">
+      </div>
+
+      <div class="modal-actions">
+        <button id="notebook-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="notebook-create" class="btn btn-primary" type="button">Create notebook</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Presentation mode (#5): rotated PDF, no top toolbar, just this floating bar. -->
+  <div id="float-bar" hidden aria-label="Floating annotation bar">
+    <div class="float-group float-tools" role="group" aria-label="Tools">
+      <button class="tool-btn float-tool" type="button" data-tool="pen" title="Pen (P)" aria-label="Pen" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+      </button>
+      <button class="tool-btn float-tool" type="button" data-tool="fineliner" title="Fineliner (F)" aria-label="Fineliner" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z"/><path d="m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18"/><path d="m2.3 2.3 7.286 7.286"/><circle cx="11" cy="11" r="2"/></svg>
+      </button>
+      <button class="tool-btn float-tool" type="button" data-tool="highlighter" title="Highlighter (H)" aria-label="Highlighter" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-9"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+      </button>
+      <button class="tool-btn float-tool" type="button" data-tool="eraser" title="Eraser (E)" aria-label="Eraser" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
+      </button>
+    </div>
+    <span class="float-sep" aria-hidden="true"></span>
+    <div class="float-group float-colors" role="group" aria-label="Colours">
+      <button class="swatch float-swatch" type="button" data-float-slot="0" style="--c:#111827" title="Colour 1 — select, then pick a new colour with the picker" aria-label="Colour 1" aria-pressed="true"></button>
+      <button class="swatch float-swatch" type="button" data-float-slot="1" style="--c:#1d4ed8" title="Colour 2 — select, then pick a new colour with the picker" aria-label="Colour 2" aria-pressed="false"></button>
+      <button class="swatch float-swatch" type="button" data-float-slot="2" style="--c:#dc2626" title="Colour 3 — select, then pick a new colour with the picker" aria-label="Colour 3" aria-pressed="false"></button>
+      <label class="swatch swatch-custom float-picker" id="float-custom-swatch" title="Pick any colour — replaces the selected swatch and is remembered" style="--c:#111827">
+        <input type="color" id="float-color-input" value="#111827" aria-label="Pick a colour for the selected swatch">
+        <span class="swatch-custom-inner" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        </span>
+      </label>
+    </div>
+    <span class="float-sep" aria-hidden="true"></span>
+    <div class="float-group float-zoom" role="group" aria-label="Zoom">
+      <button id="float-zoom-out" class="float-btn" type="button" title="Zoom out (⌘−)" aria-label="Zoom out">−</button>
+      <span id="float-zoom-value" class="float-zoom-value" title="Zoom level">100%</span>
+      <button id="float-zoom-in" class="float-btn" type="button" title="Zoom in (⌘+)" aria-label="Zoom in">+</button>
+      <button id="float-fit-page" class="float-btn float-fit-btn" type="button" title="Fit whole page (⇧⌘0)" aria-label="Fit page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/><path d="M8.5 12h7"/></svg>
+      </button>
+    </div>
+    <span class="float-sep" aria-hidden="true"></span>
+    <div class="float-group float-size" role="group" aria-label="Stroke size">
+      <button id="float-size-down" class="float-btn" type="button" title="Smaller ( [ )" aria-label="Smaller stroke">−</button>
+      <span id="float-size-value" class="float-size-value">2 pt</span>
+      <button id="float-size-up" class="float-btn" type="button" title="Larger ( ] )" aria-label="Larger stroke">+</button>
+    </div>
+    <span class="float-sep" aria-hidden="true"></span>
+    <div class="float-group" role="group" aria-label="History">
+      <button id="float-undo" class="float-btn" type="button" title="Undo (⌘Z)" aria-label="Undo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+      </button>
+      <button id="float-redo" class="float-btn" type="button" title="Redo (⇧⌘Z)" aria-label="Redo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+      </button>
+    </div>
+    <span class="float-sep" aria-hidden="true"></span>
+    <button id="float-exit" class="float-exit" type="button" title="Exit rotate &amp; focus (Esc)" aria-label="Exit rotate and focus">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
+      <span>Exit</span>
+    </button>
+  </div>
+
+  <!-- Fullscreen view (#9): unobtrusive exit button shown on hover / focus. -->
+  <button id="btn-exit-fullscreen" class="exit-fullscreen-btn" type="button" title="Exit fullscreen view (Esc)" aria-label="Exit fullscreen view" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
+  </button>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="vendor/pdf.min.js"></script>
+  <script src="vendor/pdf-lib.min.js"></script>
+  <script src="geometry.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
