@@ -2964,6 +2964,24 @@
     addNotebookPage();
   }
 
+  // In Rotate & Focus the pages sit on a horizontal right-to-left filmstrip,
+  // so a vertical wheel/trackpad scroll would otherwise do nothing. Translate
+  // vertical scrolling into filmstrip travel: scroll down advances down the
+  // document (toward later pages on the left, decreasing scrollLeft) and
+  // scroll up goes back toward earlier pages on the right (increasing
+  // scrollLeft). Mostly-horizontal trackpad gestures keep native scrolling.
+  function onRotatedWheel(e) {
+    if (!isRotatedView()) return false;
+    const dx = e.deltaX || 0;
+    const dy = e.deltaY || 0;
+    if (!dy || Math.abs(dx) >= Math.abs(dy)) return false;
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? viewer.clientWidth : 1;
+    e.preventDefault();
+    viewer.scrollLeft -= dy * unit;
+    if (notebookHoldStart) cancelNotebookHold();
+    return true;
+  }
+
   function onViewerWheel(e) {
     if (e.ctrlKey || e.metaKey) return;
     if (!canHoldAppendPage()) {
@@ -4810,7 +4828,7 @@
       'wheel',
       (e) => {
         if (!(e.ctrlKey || e.metaKey)) {
-          onViewerWheel(e);
+          if (!onRotatedWheel(e)) onViewerWheel(e);
           return;
         }
         if (!state.pdfDoc || state.loading) return;

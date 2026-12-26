@@ -4261,6 +4261,59 @@ async function run(win) {
       inView: { p1: presScrollNav.g1InView, p2: presScrollNav.g2InView, p3: presScrollNav.g3InView },
     })
   );
+  const presWheelNav = await ev(async () => {
+    const v = document.querySelector('#viewer');
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const snap = () => ({
+      left: v.scrollLeft,
+      max: v.scrollWidth - v.clientWidth,
+      indicator: document.querySelector('#page-indicator').textContent,
+      currentPage: window.__annotator.getState().currentPage,
+    });
+    const send = (init) => {
+      const evt = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init });
+      return !v.dispatchEvent(evt);
+    };
+    window.__annotator.scrollToPage(1);
+    await frames();
+    await wait(40);
+    const start = snap();
+    // Vertical wheel / trackpad scroll down advances down the document toward
+    // later pages (the filmstrip moves left, scrollLeft decreases).
+    let downPrevented = true;
+    for (let i = 0; i < 12; i++) {
+      downPrevented = send({ deltaY: 120, deltaX: 0 }) && downPrevented;
+      await frames();
+    }
+    await wait(60);
+    const afterDown = snap();
+    // Scroll up returns toward earlier pages at the right end.
+    let upPrevented = true;
+    for (let i = 0; i < 12; i++) {
+      upPrevented = send({ deltaY: -120, deltaX: 0 }) && upPrevented;
+      await frames();
+    }
+    await wait(60);
+    const afterUp = snap();
+    // Sideways trackpad gestures are left to native horizontal scrolling.
+    const horizPrevented = send({ deltaY: 2, deltaX: 60 });
+    const afterHoriz = snap();
+    return { start, downPrevented, afterDown, upPrevented, afterUp, horizPrevented, afterHoriz };
+  });
+  record(
+    'presentation vertical wheel/trackpad scrolling navigates the rotated filmstrip: scroll down advances down the document (left), scroll up returns right, sideways gestures stay native',
+    presWheelNav.downPrevented &&
+      presWheelNav.afterDown.left < presWheelNav.start.left - 600 &&
+      presWheelNav.afterDown.indicator === 'Page 2 of 3' &&
+      presWheelNav.upPrevented &&
+      presWheelNav.afterUp.left > presWheelNav.afterDown.left + 600 &&
+      presWheelNav.afterUp.left >= presWheelNav.afterUp.max - 2 &&
+      presWheelNav.afterUp.indicator === 'Page 1 of 3' &&
+      presWheelNav.horizPrevented === false &&
+      Math.abs(presWheelNav.afterHoriz.left - presWheelNav.afterUp.left) < 1,
+    JSON.stringify(presWheelNav)
+  );
   record(
     'presentation floating bar: vertical rail docked at the right edge and rotated 90° clockwise to match the page text, fully on screen and clear of page 1, with tools, 3 colour slots + picker, zoom −/+, per-tool size dropdowns on pen/fineliner/eraser (no size stepper), undo/redo and exit',
     presEnter.fb.hidden === false &&
