@@ -592,7 +592,7 @@ async function run(win) {
       accentStrong: rootStyle.getPropertyValue('--accent-strong').trim(),
       chrome: rootStyle.getPropertyValue('--chrome').trim(),
       accentSoft: rootStyle.getPropertyValue('--accent-soft').trim(),
-      brandBg: brand ? getComputedStyle(brand).backgroundImage : '',
+      brandBg: brand ? getComputedStyle(brand).backgroundColor : '',
       statusPage: document.querySelector('#page-indicator').textContent,
       statusHint: document.querySelector('#tool-hint').textContent,
       emptyText: empty.textContent.replace(/\s+/g, ' ').trim(),
@@ -619,12 +619,12 @@ async function run(win) {
     JSON.stringify(homeInfo)
   );
   record(
-    'purple theme applied (no blue left in the palette)',
-    homeInfo.accent === '#a78bfa' &&
-      homeInfo.accentStrong === '#8b5cf6' &&
-      homeInfo.accentSoft === '#2f2550' &&
-      homeInfo.chrome === '#17141f' &&
-      /(167,\s*139,\s*250|139,\s*92,\s*246|124,\s*58,\s*237)/.test(homeInfo.brandBg),
+    'reading-room light theme applied (warm off-white + navy accent)',
+    homeInfo.accent === '#003e74' &&
+      homeInfo.accentStrong === '#00305b' &&
+      homeInfo.accentSoft === '#e8eef5' &&
+      homeInfo.chrome === '#faf8f4' &&
+      /rgb\(\s*0,\s*62,\s*116\s*\)/.test(homeInfo.brandBg),
     JSON.stringify({ accent: homeInfo.accent, strong: homeInfo.accentStrong, chrome: homeInfo.chrome, brand: homeInfo.brandBg })
   );
   await sleep(350);
@@ -1868,12 +1868,21 @@ async function run(win) {
     document.querySelector('.shape-btn[data-shape="auto"]').click();
     out.fillEnabledAuto = shaded.disabled === false;
     out.tipAuto = document.querySelector('#shape-tip').textContent;
+    const circleBtn = document.querySelector('.shape-btn[data-shape="circle"]');
+    out.circleButton = !!circleBtn;
+    out.noEllipseButton = !document.querySelector('.shape-btn[data-shape="ellipse"]');
+    if (circleBtn) {
+      circleBtn.click();
+      out.kindCircle = window.__annotator.getState().shapeKind;
+      out.tipCircle = document.querySelector('#shape-tip').textContent;
+    }
+    window.__annotator.setShapeKind('auto');
     out.kindAuto = window.__annotator.getState().shapeKind;
     out.toolActive = document.querySelector('.tool-btn[data-tool="shape"]').classList.contains('is-active');
     return out;
   });
   record(
-    'shape tool: S shortcut + shape bar (kinds, Outline/Shaded, tips)',
+    'shape tool: S shortcut + shape bar (kinds, Outline/Shaded, tips, no ellipse)',
     shapeUi.hiddenOnPen === true &&
       shapeUi.keyS === 'shape' &&
       shapeUi.toolActive === true &&
@@ -1885,6 +1894,10 @@ async function run(win) {
       shapeUi.fillDisabledForLine === true &&
       /straight line|arrow/.test(shapeUi.tipLine) &&
       shapeUi.fillEnabledAuto === true &&
+      shapeUi.circleButton === true &&
+      shapeUi.noEllipseButton === true &&
+      shapeUi.kindCircle === 'circle' &&
+      /circle/i.test(shapeUi.tipCircle || '') &&
       shapeUi.kindAuto === 'auto' &&
       /rough shape/i.test(shapeUi.tipAuto),
     JSON.stringify(shapeUi)
@@ -1896,14 +1909,14 @@ async function run(win) {
     if (t < 0.75) return { x: x + w - w * (t - 0.5) * 4, y: y + h };
     return { x, y: y + h - h * (t - 0.75) * 4 };
   };
-  const ellipseLoop = (cx, cy, rx, ry, phase = 0) => (t) => ({
+  const ringLoop = (cx, cy, rx, ry, phase = 0) => (t) => ({
     x: cx + rx * Math.cos(phase + t * 2 * Math.PI),
     y: cy + ry * Math.sin(phase + t * 2 * Math.PI),
   });
   const shapes = {
     autoLine: wobbleFrac((t) => ({ x: 50 + 135 * t, y: 215 + 14 * t + Math.sin(t * 5) * 2 }), 24, 1.5, 11),
     autoRect: wobbleFrac(rectLoop(230, 195, 110, 95), 70, 3, 12),
-    autoEllipse: wobbleFrac(ellipseLoop(475, 245, 55, 42), 56, 3, 13),
+    autoCircle: wobbleFrac(ringLoop(475, 245, 55, 55), 56, 3, 13),
     autoTriangle: wobbleFrac(
       (t) => {
         const q = t * 3;
@@ -1927,6 +1940,7 @@ async function run(win) {
       2.5,
       15
     ),
+    autoSmallCircle: wobbleFrac(ringLoop(535, 755, 13, 13), 22, 0.8, 22),
     autoStar: wobbleFrac(
       (t) => {
         const a = -Math.PI / 2 + t * 2 * Math.PI;
@@ -1947,9 +1961,9 @@ async function run(win) {
       return pts;
     })(),
     rectShaded: wobbleFrac(rectLoop(235, 510, 120, 90), 64, 5, 17),
-    ellipseShaded: wobbleFrac(ellipseLoop(480, 555, 58, 42), 48, 5, 18),
-    triangleExplicit: wobbleFrac(ellipseLoop(110, 705, 55, 45), 48, 5, 19),
-    starExplicit: wobbleFrac(ellipseLoop(295, 707, 60, 52, 0.4), 60, 5, 20),
+    circleShaded: wobbleFrac(ringLoop(480, 555, 55, 55), 48, 5, 18),
+    triangleExplicit: wobbleFrac(ringLoop(110, 705, 55, 45), 48, 5, 19),
+    starExplicit: wobbleFrac(ringLoop(295, 707, 60, 52, 0.4), 60, 5, 20),
     lineExplicit: wobbleFrac((t) => ({ x: 420 + 130 * t, y: 680 + 40 * t + Math.sin(t * 2 * Math.PI) * 14 }), 26, 3, 21),
   };
   const rawBboxPt = (pts) => {
@@ -1973,10 +1987,11 @@ async function run(win) {
   const counts = {};
   counts.autoLine = await drawWithShape(shapes.autoLine);
   counts.autoRect = await drawWithShape(shapes.autoRect);
-  counts.autoEllipse = await drawWithShape(shapes.autoEllipse);
+  counts.autoCircle = await drawWithShape(shapes.autoCircle);
   counts.autoTriangle = await drawWithShape(shapes.autoTriangle);
   counts.autoDiamond = await drawWithShape(shapes.autoDiamond);
   counts.autoStar = await drawWithShape(shapes.autoStar);
+  counts.autoSmallCircle = await drawWithShape(shapes.autoSmallCircle);
   counts.autoFallback = await drawWithShape(shapes.autoFallback);
   await ev(() => window.__annotator.setShapeKind('arrow'));
   counts.arrowExplicit = await drawWithShape(shapes.arrowExplicit);
@@ -1985,8 +2000,8 @@ async function run(win) {
     window.__annotator.setShapeFill(true);
   });
   counts.rectShaded = await drawWithShape(shapes.rectShaded);
-  await ev(() => window.__annotator.setShapeKind('ellipse'));
-  counts.ellipseShaded = await drawWithShape(shapes.ellipseShaded);
+  await ev(() => window.__annotator.setShapeKind('circle'));
+  counts.circleShaded = await drawWithShape(shapes.circleShaded);
   await ev(() => {
     window.__annotator.setShapeFill(false);
     window.__annotator.setShapeKind('triangle');
@@ -1998,8 +2013,8 @@ async function run(win) {
   counts.lineExplicit = await drawWithShape(shapes.lineExplicit);
 
   record(
-    'shape strokes all committed on page 1 (15 annotations)',
-    Object.values(counts).every((v, i) => v === i + 3) && counts.lineExplicit === 15,
+    'shape strokes all committed on page 1 (16 annotations)',
+    Object.values(counts).every((v, i) => v === i + 3) && counts.lineExplicit === 16,
     JSON.stringify(counts)
   );
 
@@ -2057,10 +2072,11 @@ async function run(win) {
   const autoExpect = [
     [2, 'line', 'autoLine', false, [2]],
     [3, 'rect', 'autoRect', true, [4]],
-    [4, 'ellipse', 'autoEllipse', true, [64]],
+    [4, 'circle', 'autoCircle', true, [64]],
     [5, 'triangle', 'autoTriangle', true, [3]],
     [6, 'diamond', 'autoDiamond', true, [4]],
     [7, 'star', 'autoStar', true, [10]],
+    [8, 'circle', 'autoSmallCircle', true, [64]],
   ];
   const autoDetail = [];
   let autoOk = true;
@@ -2082,13 +2098,13 @@ async function run(win) {
     if (!ok) autoOk = false;
     autoDetail.push(`${kind}:${s.tool}/${s.shape}/pts${s.pts[0]}/bbox${ok ? 'ok' : JSON.stringify(s.bbox) + ' vs ' + JSON.stringify(raw)}`);
   }
-  record('shape tool (auto): rough line, rect, ellipse, triangle, diamond, star snap to clean shapes', autoOk, autoDetail.join(' | '));
+  record('shape tool (auto): rough line, rect, circle (large + small), triangle, diamond, star snap to clean shapes', autoOk, autoDetail.join(' | '));
 
-  const arrowS = shapeInfo[9];
+  const arrowS = shapeInfo[10];
   const arrowRaw = rawBboxPt(shapes.arrowExplicit);
-  const triangleS = shapeInfo[12];
-  const starS = shapeInfo[13];
-  const lineS = shapeInfo[14];
+  const triangleS = shapeInfo[13];
+  const starS = shapeInfo[14];
+  const lineS = shapeInfo[15];
   record(
     'shape tool (explicit): arrow, triangle, star, line use the selected kind',
     arrowS.tool === 'shape' &&
@@ -2120,7 +2136,7 @@ async function run(win) {
       line: { shape: lineS.shape, pts: lineS.pts[0], closed: lineS.closed[0] },
     })
   );
-  const fb = shapeInfo[8];
+  const fb = shapeInfo[9];
   record(
     'shape tool: unrecognisable stroke falls back to a freehand fineliner stroke',
     fb.tool === 'fineliner' && fb.shape === null && fb.lineCount === 0 && fb.width === 2,
@@ -2136,8 +2152,8 @@ async function run(win) {
       const d = ctx.getImageData(x, y, 1, 1).data;
       return [d[0], d[1], d[2], d[3]];
     };
-    const rectInfo = window.__annotator.getStroke(1, 10);
-    const ellInfo = window.__annotator.getStroke(1, 11);
+    const rectInfo = window.__annotator.getStroke(1, 11);
+    const circleInfo = window.__annotator.getStroke(1, 12);
     const center = (s) => {
       const p = s.fillPaths[0];
       let sx = 0, sy = 0;
@@ -2148,15 +2164,15 @@ async function run(win) {
       return [sx / p.length, sy / p.length];
     };
     const rc = center(rectInfo);
-    const ec = center(ellInfo);
+    const cc = center(circleInfo);
     // Sample the middle of the first (top) edge of the plain outline rect.
     const edgePts = window.__annotator.getStroke(1, 3).linePaths[0].points;
     const edgeMid = [(edgePts[0].x + edgePts[1].x) / 2, (edgePts[0].y + edgePts[1].y) / 2];
     return {
       rectFill: rectInfo.fill === true && rectInfo.fillPaths.length === 1 && rectInfo.fillPaths[0].length === 4,
-      ellipseFill: ellInfo.fill === true && ellInfo.fillPaths.length === 1 && ellInfo.fillPaths[0].length === 64,
+      circleFill: circleInfo.fill === true && circleInfo.fillPaths.length === 1 && circleInfo.fillPaths[0].length === 64,
       rectShaded: sample(rc[0], rc[1]),
-      ellipseShaded: sample(ec[0], ec[1]),
+      circleShaded: sample(cc[0], cc[1]),
       rectOutlineCenter: sample(285, 242.5),
       rectEdge: sample(edgeMid[0], edgeMid[1]),
     };
@@ -2164,14 +2180,14 @@ async function run(win) {
   record(
     'shaded shapes store fill polygons and render a translucent fill behind the outline',
     shade.rectFill &&
-      shade.ellipseFill &&
+      shade.circleFill &&
       shade.rectShaded[3] > 40 &&
       shade.rectShaded[3] < 120 &&
       shade.rectShaded[0] > 90 &&
       shade.rectShaded[0] < 160 &&
       shade.rectShaded[2] > 190 &&
-      shade.ellipseShaded[3] > 40 &&
-      shade.ellipseShaded[3] < 120 &&
+      shade.circleShaded[3] > 40 &&
+      shade.circleShaded[3] < 120 &&
       shade.rectOutlineCenter[3] === 0 &&
       shade.rectEdge[3] > 150,
     JSON.stringify(shade)
@@ -4018,6 +4034,9 @@ async function run(win) {
 
   // 20c-2. Presentation mode: 90° clockwise rotation, no chrome, floating bar,
   // rotated drawing maps back to PDF space, float bar controls, exit paths.
+  // Entering keeps the page being read, so start from page 1 for these checks.
+  await ev(() => window.__annotator.scrollToPage(1));
+  await sleep(200);
   const presBefore = await ev(() => window.__annotator.getViewModeState());
   const presEntered = await ev(() => window.__annotator.enterPresentation());
   await waitStableView(1);
@@ -4080,10 +4099,24 @@ async function run(win) {
         zoomOut: !!fb.querySelector('#float-zoom-out'),
         zoomIn: !!fb.querySelector('#float-zoom-in'),
         zoomValue: fb.querySelector('#float-zoom-value') ? fb.querySelector('#float-zoom-value').textContent : '',
-        sizeDown: !!fb.querySelector('#float-size-down'),
-        sizeUp: !!fb.querySelector('#float-size-up'),
-        sizeValue: !!fb.querySelector('#float-size-value'),
-        sizeText: fb.querySelector('#float-size-value') ? fb.querySelector('#float-size-value').textContent : '',
+        sizeStepperGone:
+          !fb.querySelector('#float-size-down') &&
+          !fb.querySelector('#float-size-up') &&
+          !fb.querySelector('#float-size-value') &&
+          !fb.querySelector('.float-size'),
+        menus: Array.from(fb.querySelectorAll('.float-tool-menu')).map((m) => ({
+          tool: m.dataset.floatMenu,
+          hidden: m.hidden,
+          label: (m.querySelector('.float-tool-menu-label') || {}).textContent || '',
+        })),
+        menuTools: Array.from(fb.querySelectorAll('.float-tool-wrap'))
+          .filter((w) => w.querySelector('.float-tool-menu'))
+          .map((w) => w.dataset.floatToolWrap),
+        expanded: Array.from(fb.querySelectorAll('.float-tool')).map((b) => ({
+          tool: b.dataset.tool,
+          expanded: b.getAttribute('aria-expanded'),
+          haspopup: b.getAttribute('aria-haspopup'),
+        })),
         undo: !!fb.querySelector('#float-undo'),
         redo: !!fb.querySelector('#float-redo'),
         exit: !!fb.querySelector('#float-exit'),
@@ -4228,8 +4261,61 @@ async function run(win) {
       inView: { p1: presScrollNav.g1InView, p2: presScrollNav.g2InView, p3: presScrollNav.g3InView },
     })
   );
+  const presWheelNav = await ev(async () => {
+    const v = document.querySelector('#viewer');
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const snap = () => ({
+      left: v.scrollLeft,
+      max: v.scrollWidth - v.clientWidth,
+      indicator: document.querySelector('#page-indicator').textContent,
+      currentPage: window.__annotator.getState().currentPage,
+    });
+    const send = (init) => {
+      const evt = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init });
+      return !v.dispatchEvent(evt);
+    };
+    window.__annotator.scrollToPage(1);
+    await frames();
+    await wait(40);
+    const start = snap();
+    // Vertical wheel / trackpad scroll down advances down the document toward
+    // later pages (the filmstrip moves left, scrollLeft decreases).
+    let downPrevented = true;
+    for (let i = 0; i < 12; i++) {
+      downPrevented = send({ deltaY: 120, deltaX: 0 }) && downPrevented;
+      await frames();
+    }
+    await wait(60);
+    const afterDown = snap();
+    // Scroll up returns toward earlier pages at the right end.
+    let upPrevented = true;
+    for (let i = 0; i < 12; i++) {
+      upPrevented = send({ deltaY: -120, deltaX: 0 }) && upPrevented;
+      await frames();
+    }
+    await wait(60);
+    const afterUp = snap();
+    // Sideways trackpad gestures are left to native horizontal scrolling.
+    const horizPrevented = send({ deltaY: 2, deltaX: 60 });
+    const afterHoriz = snap();
+    return { start, downPrevented, afterDown, upPrevented, afterUp, horizPrevented, afterHoriz };
+  });
   record(
-    'presentation floating bar: vertical rail docked at the right edge and rotated 90° clockwise to match the page text, fully on screen and clear of page 1, with tools, 3 colour slots + picker, zoom −/+, size −/+, undo/redo and exit',
+    'presentation vertical wheel/trackpad scrolling navigates the rotated filmstrip: scroll down advances down the document (left), scroll up returns right, sideways gestures stay native',
+    presWheelNav.downPrevented &&
+      presWheelNav.afterDown.left < presWheelNav.start.left - 600 &&
+      presWheelNav.afterDown.indicator === 'Page 2 of 3' &&
+      presWheelNav.upPrevented &&
+      presWheelNav.afterUp.left > presWheelNav.afterDown.left + 600 &&
+      presWheelNav.afterUp.left >= presWheelNav.afterUp.max - 2 &&
+      presWheelNav.afterUp.indicator === 'Page 1 of 3' &&
+      presWheelNav.horizPrevented === false &&
+      Math.abs(presWheelNav.afterHoriz.left - presWheelNav.afterUp.left) < 1,
+    JSON.stringify(presWheelNav)
+  );
+  record(
+    'presentation floating bar: vertical rail docked at the right edge and rotated 90° clockwise to match the page text, fully on screen and clear of page 1, with tools, 3 colour slots + picker, zoom −/+, per-tool size dropdowns on pen/fineliner/eraser (no size stepper), undo/redo and exit',
     presEnter.fb.hidden === false &&
       presEnter.fb.display !== 'none' &&
       presEnter.fb.width > 20 &&
@@ -4265,9 +4351,13 @@ async function run(win) {
       presEnter.fb.zoomOut &&
       presEnter.fb.zoomIn &&
       presEnter.fb.zoomValue === `${Math.round(presEnter.st.zoom * 100)}%` &&
-      presEnter.fb.sizeDown &&
-      presEnter.fb.sizeUp &&
-      presEnter.fb.sizeValue &&
+      presEnter.fb.sizeStepperGone &&
+      presEnter.fb.menuTools.join(',') === 'pen,fineliner,eraser' &&
+      presEnter.fb.menus.length === 3 &&
+      presEnter.fb.menus.map((m) => m.tool).join(',') === 'pen,fineliner,eraser' &&
+      presEnter.fb.menus.every((m) => m.hidden === true && /size/i.test(m.label || '')) &&
+      presEnter.fb.expanded.filter((b) => b.haspopup === 'true').map((b) => b.tool).join(',') === 'pen,fineliner,eraser' &&
+      presEnter.fb.expanded.filter((b) => b.haspopup === 'true').every((b) => b.expanded === 'false') &&
       presEnter.fb.undo &&
       presEnter.fb.redo &&
       presEnter.fb.exit &&
@@ -4373,26 +4463,96 @@ async function run(win) {
       stored: stored(),
     };
 
+    const menuFor = (tool) =>
+      document.querySelector('#float-bar .float-tool-menu[data-float-menu="' + tool + '"]');
+    const anyMenuOpen = () =>
+      Array.from(document.querySelectorAll('#float-bar .float-tool-menu')).some((m) => !m.hidden);
+    const menuInfo = (tool) => {
+      const m = menuFor(tool);
+      const wrap = document.querySelector('#float-bar .float-tool-wrap[data-float-tool-wrap="' + tool + '"]');
+      const btn = wrap.querySelector('.float-tool');
+      const slider = m.querySelector('.float-tool-menu-slider');
+      const valueEl = m.querySelector('.float-tool-menu-value');
+      const r = m.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      const bar = document.querySelector('#float-bar').getBoundingClientRect();
+      const sr = slider.getBoundingClientRect();
+      return {
+        hidden: m.hidden,
+        wrapOpen: wrap.classList.contains('is-open'),
+        expanded: btn.getAttribute('aria-expanded'),
+        sliderValue: slider.value,
+        sliderMin: slider.min,
+        sliderMax: slider.max,
+        sliderStep: slider.step,
+        sliderDisabled: slider.disabled,
+        valueText: valueEl.textContent,
+        rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+        btn: { left: br.left, top: br.top, right: br.right, bottom: br.bottom, cy: (br.top + br.bottom) / 2 },
+        bar: { left: bar.left, top: bar.top, right: bar.right, bottom: bar.bottom },
+        sliderRect: { left: sr.left, top: sr.top, right: sr.right, bottom: sr.bottom, width: sr.width, height: sr.height },
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      };
+    };
+    const setSlider = (tool, val) => {
+      const sl = menuFor(tool).querySelector('.float-tool-menu-slider');
+      sl.value = String(val);
+      sl.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
     out.fineClick = click('#float-bar .float-tool[data-tool="fineliner"]');
     await wait(30);
-    out.fine = { tool: state().tool, active: toolActive('fineliner') };
+    out.fine = { tool: state().tool, active: toolActive('fineliner'), anyOpen: anyMenuOpen() };
+    // Tap the active fineliner again to open its own per-tool size dropdown.
+    out.fineMenuClick = click('#float-bar .float-tool[data-tool="fineliner"]');
+    await wait(30);
+    out.fineMenu = menuInfo('fineliner');
+    setSlider('fineliner', 3);
+    await wait(30);
+    out.fineAfterSlider = {
+      size: state().sizes.fineliner,
+      penSize: state().sizes.pen,
+      menu: menuInfo('fineliner'),
+      mainSlider: document.querySelector('#size-slider').value,
+    };
+
     out.hlClick = click('#float-bar .float-tool[data-tool="highlighter"]');
     await wait(30);
-    out.hl = { tool: state().tool, active: toolActive('highlighter') };
+    out.hl = {
+      tool: state().tool,
+      active: toolActive('highlighter'),
+      anyOpen: anyMenuOpen(),
+      fineMenuHidden: menuInfo('fineliner').hidden,
+    };
     out.penClick = click('#float-bar .float-tool[data-tool="pen"]');
     await wait(30);
-    out.pen = { tool: state().tool, active: toolActive('pen') };
+    out.pen = { tool: state().tool, active: toolActive('pen'), anyOpen: anyMenuOpen() };
 
-    const sizeBefore = state().sizes.pen;
-    out.sizeBefore = sizeBefore;
-    out.upClick = click('#float-size-up');
+    // Pen dropdown opens under the active tool, rotated with the rail (so on
+    // screen it sits to the left of the rail, with its slider running along
+    // the rotated axis), and edits the pen's own size.
+    out.penMenuStart = menuInfo('pen');
+    out.penMenuClick = click('#float-bar .float-tool[data-tool="pen"]');
     await wait(30);
-    out.sizeAfterUp = state().sizes.pen;
-    out.sizeTextUp = document.querySelector('#float-size-value').textContent;
-    out.downClick = click('#float-size-down');
+    out.penMenu = menuInfo('pen');
+    setSlider('pen', 3.25);
     await wait(30);
-    out.sizeAfterDown = state().sizes.pen;
-    out.sizeTextDown = document.querySelector('#float-size-value').textContent;
+    out.penAfterSlider = {
+      size: state().sizes.pen,
+      fineSize: state().sizes.fineliner,
+      menu: menuInfo('pen'),
+      mainSlider: document.querySelector('#size-slider').value,
+      mainValueText: document.querySelector('#size-value').textContent,
+      viewSizeText: window.__annotator.getViewModeState().floatSizeText,
+      barWidthBefore: out.penMenu.bar.right - out.penMenu.bar.left,
+      barWidthAfter:
+        document.querySelector('#float-bar').getBoundingClientRect().right -
+        document.querySelector('#float-bar').getBoundingClientRect().left,
+    };
+    out.penMenuCloseClick = click('#float-bar .float-tool[data-tool="pen"]');
+    await wait(30);
+    out.penMenuClosed = menuInfo('pen');
 
     out.blueClick = click('#float-bar .float-swatch[data-float-slot="1"]');
     await wait(30);
@@ -4455,11 +4615,64 @@ async function run(win) {
 
     out.eraserClick = click('#float-bar .float-tool[data-tool="eraser"]');
     await wait(40);
-    out.eraser = { tool: state().tool, active: toolActive('eraser') };
+    out.eraser = { tool: state().tool, active: toolActive('eraser'), anyOpen: anyMenuOpen() };
+    out.eraserMenuClick = click('#float-bar .float-tool[data-tool="eraser"]');
+    await wait(30);
+    out.eraserMenu = menuInfo('eraser');
+    setSlider('eraser', 34);
+    await wait(30);
+    out.eraserAfterSlider = {
+      size: state().sizes.eraser,
+      penSize: state().sizes.pen,
+      fineSize: state().sizes.fineliner,
+      menu: menuInfo('eraser'),
+      viewSizeText: window.__annotator.getViewModeState().floatSizeText,
+    };
+    // Escape closes only the open dropdown and stays in Rotate & Focus.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await wait(40);
+    out.escClose = {
+      presentation: state().presentation,
+      rotated: window.__annotator.getViewModeState().rotated,
+      open: window.__annotator.getViewModeState().floatMenuOpen,
+      menu: menuInfo('eraser'),
+    };
+    // A pointerdown outside the tool's dropdown dismisses it too.
+    out.eraserReopenClick = click('#float-bar .float-tool[data-tool="eraser"]');
+    await wait(30);
+    out.eraserReopen = menuInfo('eraser');
+    const slotZero = document.querySelector('#float-bar .float-swatch[data-float-slot="0"]');
+    slotZero.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await wait(30);
+    out.outsideClose = {
+      hidden: menuInfo('eraser').hidden,
+      open: window.__annotator.getViewModeState().floatMenuOpen,
+      tool: state().tool,
+    };
+    // Highlighter has no size dropdown; selecting it keeps all menus closed.
+    out.hlFinalClick = click('#float-bar .float-tool[data-tool="highlighter"]');
+    await wait(30);
+    out.hlFinal = {
+      tool: state().tool,
+      active: toolActive('highlighter'),
+      anyOpen: anyMenuOpen(),
+      expandedTrue: Array.from(document.querySelectorAll('#float-bar .float-tool')).filter(
+        (b) => b.getAttribute('aria-expanded') === 'true'
+      ).length,
+    };
+    // Put the default sizes back and leave the eraser active for the rotated
+    // erase check that follows this block.
+    window.__annotator.setTool('pen');
+    window.__annotator.setToolSize(2);
+    window.__annotator.setTool('fineliner');
+    window.__annotator.setToolSize(1.5);
+    window.__annotator.setTool('eraser');
+    window.__annotator.setToolSize(20);
+    out.restored = { tool: state().tool, sizes: { ...state().sizes } };
     return out;
   });
   record(
-    'floating bar controls drive tool, size, 3 customisable colour slots + colour picker (persisted in localStorage) and zoom −/+',
+    'floating bar controls drive tool, per-tool size dropdowns under the active tool (pen/fineliner/eraser, oriented with the rotated rail), 3 customisable colour slots + colour picker (persisted in localStorage) and zoom −/+',
     floatCtl.initial.slotCount === 3 &&
       floatCtl.initial.swatchTotal === 4 &&
       floatCtl.initial.picker &&
@@ -4468,12 +4681,61 @@ async function run(win) {
       floatCtl.fineClick &&
       floatCtl.fine.tool === 'fineliner' &&
       floatCtl.fine.active &&
+      floatCtl.fine.anyOpen === false &&
+      floatCtl.fineMenuClick &&
+      floatCtl.fineMenu.hidden === false &&
+      floatCtl.fineMenu.wrapOpen === true &&
+      floatCtl.fineMenu.expanded === 'true' &&
+      floatCtl.fineMenu.valueText === '1.5 pt' &&
+      floatCtl.fineMenu.sliderMin === '0.5' &&
+      floatCtl.fineMenu.sliderMax === '6' &&
+      floatCtl.fineMenu.sliderStep === '0.25' &&
+      floatCtl.fineAfterSlider.size === 3 &&
+      floatCtl.fineAfterSlider.penSize === 2 &&
+      floatCtl.fineAfterSlider.menu.sliderValue === '3' &&
+      floatCtl.fineAfterSlider.menu.valueText === '3 pt' &&
+      floatCtl.fineAfterSlider.mainSlider === '3' &&
       floatCtl.hlClick &&
       floatCtl.hl.tool === 'highlighter' &&
       floatCtl.hl.active &&
+      floatCtl.hl.anyOpen === false &&
+      floatCtl.hl.fineMenuHidden === true &&
       floatCtl.penClick &&
       floatCtl.pen.tool === 'pen' &&
       floatCtl.pen.active &&
+      floatCtl.pen.anyOpen === false &&
+      floatCtl.penMenuStart.hidden === true &&
+      floatCtl.penMenuClick &&
+      floatCtl.penMenu.hidden === false &&
+      floatCtl.penMenu.wrapOpen === true &&
+      floatCtl.penMenu.expanded === 'true' &&
+      floatCtl.penMenu.sliderValue === '2' &&
+      floatCtl.penMenu.sliderMin === '0.5' &&
+      floatCtl.penMenu.sliderMax === '8' &&
+      floatCtl.penMenu.sliderStep === '0.25' &&
+      floatCtl.penMenu.valueText === '2 pt' &&
+      floatCtl.penMenu.rect.width > 20 &&
+      floatCtl.penMenu.rect.height > floatCtl.penMenu.rect.width * 2 &&
+      floatCtl.penMenu.rect.right <= floatCtl.penMenu.bar.left + 0.5 &&
+      floatCtl.penMenu.rect.left >= -1 &&
+      floatCtl.penMenu.rect.top >= -1 &&
+      floatCtl.penMenu.rect.bottom <= floatCtl.penMenu.innerHeight + 1 &&
+      Math.abs((floatCtl.penMenu.rect.top + floatCtl.penMenu.rect.bottom) / 2 - floatCtl.penMenu.btn.cy) <= 2 &&
+      floatCtl.penMenu.sliderRect.height > floatCtl.penMenu.sliderRect.width * 2 &&
+      floatCtl.penMenu.sliderRect.top >= floatCtl.penMenu.rect.top - 1 &&
+      floatCtl.penMenu.sliderRect.bottom <= floatCtl.penMenu.rect.bottom + 1 &&
+      Math.abs(floatCtl.penAfterSlider.size - 3.25) < 1e-6 &&
+      floatCtl.penAfterSlider.fineSize === 3 &&
+      floatCtl.penAfterSlider.menu.sliderValue === '3.25' &&
+      floatCtl.penAfterSlider.menu.valueText === '3.25 pt' &&
+      floatCtl.penAfterSlider.mainSlider === '3.25' &&
+      /3\.25/.test(floatCtl.penAfterSlider.mainValueText) &&
+      floatCtl.penAfterSlider.viewSizeText === '3.25 pt' &&
+      Math.abs(floatCtl.penAfterSlider.barWidthAfter - floatCtl.penAfterSlider.barWidthBefore) < 1.5 &&
+      floatCtl.penMenuCloseClick &&
+      floatCtl.penMenuClosed.hidden === true &&
+      floatCtl.penMenuClosed.wrapOpen === false &&
+      floatCtl.penMenuClosed.expanded === 'false' &&
       floatCtl.blueClick &&
       floatCtl.blue.tool === 'pen' &&
       floatCtl.blue.color === '#1d4ed8' &&
@@ -4506,12 +4768,6 @@ async function run(win) {
       floatCtl.tealAgain.pickerValue === '#0d9488' &&
       floatCtl.tealAgain.stored.slot === 1 &&
       floatCtl.tealAgain.stored.colors[1] === '#0d9488' &&
-      floatCtl.upClick &&
-      Math.abs(floatCtl.sizeAfterUp - (floatCtl.sizeBefore + 0.25)) < 1e-6 &&
-      /2\.25/.test(floatCtl.sizeTextUp) &&
-      floatCtl.downClick &&
-      Math.abs(floatCtl.sizeAfterDown - floatCtl.sizeBefore) < 1e-6 &&
-      /2\b/.test(floatCtl.sizeTextDown) &&
       floatCtl.zoomOutExists &&
       floatCtl.zoomInExists &&
       floatCtl.zoomValueExists &&
@@ -4526,7 +4782,37 @@ async function run(win) {
       floatCtl.zoomOut.label === floatCtl.zoomOut.text &&
       floatCtl.eraserClick &&
       floatCtl.eraser.tool === 'eraser' &&
-      floatCtl.eraser.active,
+      floatCtl.eraser.active &&
+      floatCtl.eraser.anyOpen === false &&
+      floatCtl.eraserMenuClick &&
+      floatCtl.eraserMenu.hidden === false &&
+      floatCtl.eraserMenu.valueText === '20 px' &&
+      floatCtl.eraserMenu.sliderMin === '8' &&
+      floatCtl.eraserMenu.sliderMax === '56' &&
+      floatCtl.eraserMenu.sliderStep === '2' &&
+      floatCtl.eraserAfterSlider.size === 34 &&
+      floatCtl.eraserAfterSlider.penSize === 3.25 &&
+      floatCtl.eraserAfterSlider.fineSize === 3 &&
+      floatCtl.eraserAfterSlider.menu.valueText === '34 px' &&
+      floatCtl.eraserAfterSlider.viewSizeText === '34 px' &&
+      floatCtl.escClose.presentation === true &&
+      floatCtl.escClose.rotated === true &&
+      floatCtl.escClose.open === '' &&
+      floatCtl.escClose.menu.hidden === true &&
+      floatCtl.eraserReopenClick &&
+      floatCtl.eraserReopen.hidden === false &&
+      floatCtl.outsideClose.hidden === true &&
+      floatCtl.outsideClose.open === '' &&
+      floatCtl.outsideClose.tool === 'eraser' &&
+      floatCtl.hlFinalClick &&
+      floatCtl.hlFinal.tool === 'highlighter' &&
+      floatCtl.hlFinal.active === true &&
+      floatCtl.hlFinal.anyOpen === false &&
+      floatCtl.hlFinal.expandedTrue === 0 &&
+      floatCtl.restored.tool === 'eraser' &&
+      floatCtl.restored.sizes.pen === 2 &&
+      floatCtl.restored.sizes.fineliner === 1.5 &&
+      floatCtl.restored.sizes.eraser === 20,
     JSON.stringify(floatCtl)
   );
 
@@ -4743,6 +5029,93 @@ async function run(win) {
       presMenu.outPresentation === false &&
       presMenu.outChrome !== 'none',
     JSON.stringify(presMenu)
+  );
+
+  // View-mode changes keep the reader on the page they were viewing: entering
+  // Rotate & Focus from page 2 stays on page 2, and leaving it from page 3
+  // returns to page 3 instead of resetting to the start of the document.
+  const presKeepPage = await ev(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const v = document.querySelector('#viewer');
+    const snap = () => {
+      const vr = v.getBoundingClientRect();
+      const g = window.__annotator.getPageGeometry(2);
+      const g3 = window.__annotator.getPageGeometry(3);
+      const g1 = window.__annotator.getPageGeometry(1);
+      const st = window.__annotator.getViewModeState();
+      return {
+        presentation: st.presentation,
+        rotated: st.rotated,
+        currentPage: window.__annotator.getState().currentPage,
+        indicator: document.querySelector('#page-indicator').textContent,
+        scrollTop: v.scrollTop,
+        scrollLeft: v.scrollLeft,
+        g: g && { left: g.left, top: g.top, right: g.left + g.width, bottom: g.top + g.height },
+        g3: g3 && { left: g3.left, top: g3.top, right: g3.left + g3.width, bottom: g3.top + g3.height },
+        g1: g1 && { left: g1.left, top: g1.top, right: g1.left + g1.width, bottom: g1.top + g1.height },
+        vr: { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom },
+      };
+    };
+    await wait(420);
+    window.__annotator.scrollToPage(2);
+    await frames();
+    await wait(140);
+    const normal2 = snap();
+    await window.__annotator.enterPresentation();
+    await wait(260);
+    await frames();
+    const entered2 = snap();
+    window.__annotator.scrollToPage(3);
+    await wait(180);
+    await frames();
+    const at3 = snap();
+    document.querySelector('#float-exit').click();
+    await wait(280);
+    await frames();
+    const exited3 = snap();
+    window.__annotator.scrollToPage(1);
+    await wait(180);
+    await frames();
+    const back1 = snap();
+    return { normal2, entered2, at3, exited3, back1 };
+  });
+  const inFocusCenter = (s) =>
+    !!s.g &&
+    Math.abs((s.g.left + s.g.right) / 2 - (s.vr.left + (s.vr.right - s.vr.left - 68) / 2)) <= 5 &&
+    s.g.left >= s.vr.left - 2 &&
+    s.g.right <= s.vr.right - 64;
+  record(
+    'view-mode changes keep the reader on the current page: entering Rotate & Focus from page 2 centres page 2, scrolling to page 3 then exiting returns to page 3 (not page 1)',
+    presKeepPage.normal2.presentation === false &&
+      presKeepPage.normal2.currentPage === 2 &&
+      presKeepPage.normal2.indicator === 'Page 2 of 3' &&
+      presKeepPage.normal2.g.top >= presKeepPage.normal2.vr.top - 2 &&
+      presKeepPage.normal2.g.top <= presKeepPage.normal2.vr.top + 40 &&
+      presKeepPage.entered2.presentation === true &&
+      presKeepPage.entered2.rotated === true &&
+      presKeepPage.entered2.currentPage === 2 &&
+      presKeepPage.entered2.indicator === 'Page 2 of 3' &&
+      inFocusCenter(presKeepPage.entered2) &&
+      presKeepPage.at3.presentation === true &&
+      presKeepPage.at3.currentPage === 3 &&
+      presKeepPage.at3.indicator === 'Page 3 of 3' &&
+      !!presKeepPage.at3.g3 &&
+      presKeepPage.at3.g3.left >= presKeepPage.at3.vr.left - 1 &&
+      presKeepPage.at3.g3.left <= presKeepPage.at3.vr.left + 40 &&
+      presKeepPage.at3.g3.right <= presKeepPage.at3.vr.right - 64 &&
+      presKeepPage.exited3.presentation === false &&
+      presKeepPage.exited3.rotated === false &&
+      presKeepPage.exited3.currentPage === 3 &&
+      presKeepPage.exited3.indicator === 'Page 3 of 3' &&
+      presKeepPage.exited3.scrollTop > 100 &&
+      presKeepPage.exited3.g3.top >= presKeepPage.exited3.vr.top - 2 &&
+      presKeepPage.exited3.g3.top <= presKeepPage.exited3.vr.top + 40 &&
+      presKeepPage.exited3.g1.bottom <= presKeepPage.exited3.vr.top + 1 &&
+      presKeepPage.back1.currentPage === 1 &&
+      presKeepPage.back1.indicator === 'Page 1 of 3' &&
+      presKeepPage.back1.scrollTop < 5,
+    JSON.stringify(presKeepPage)
   );
 
   // 20c-3. Fullscreen view: hides every piece of chrome and shows only the PDF.

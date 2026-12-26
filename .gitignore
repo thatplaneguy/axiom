@@ -1,8 +1,9 @@
 node_modules/
 dist/
 build/
-data/runtime/
-data/library/
+data/
+.smoke/
+.scratch/
 .DS_Store
 *.log
 .env

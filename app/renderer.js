@@ -71,7 +71,7 @@
     },
   };
 
-  const SHAPE_KINDS = ['auto', 'line', 'arrow', 'rect', 'ellipse', 'triangle', 'diamond', 'star'];
+  const SHAPE_KINDS = ['auto', 'line', 'arrow', 'rect', 'circle', 'triangle', 'diamond', 'star'];
   const PAPER_LABELS = { lined: 'Lined', squared: 'Squared', graph: 'Graph', dotted: 'Dotted', isometric: 'Isometric' };
   const PALETTE = ['#111827', '#1d4ed8', '#dc2626', '#059669', '#f59e0b', '#facc15', '#7c3aed', '#db2777'];
   const HIGHLIGHT_OPACITY = 0.32;
@@ -118,7 +118,7 @@
     line: 'line',
     arrow: 'arrow',
     rect: 'rectangle',
-    ellipse: 'ellipse',
+    circle: 'circle',
     triangle: 'triangle',
     diamond: 'diamond',
     star: 'star',
@@ -209,9 +209,9 @@
   const btnPresent = $('#btn-present');
   const btnFullscreen = $('#btn-fullscreen');
   const floatBar = $('#float-bar');
-  const floatSizeDown = $('#float-size-down');
-  const floatSizeUp = $('#float-size-up');
-  const floatSizeValue = $('#float-size-value');
+  const floatToolWraps = $$('#float-bar .float-tool-wrap');
+  const floatToolMenus = $$('#float-bar .float-tool-menu');
+  const floatSizeSliders = $$('#float-bar .float-tool-menu-slider');
   const floatUndo = $('#float-undo');
   const floatRedo = $('#float-redo');
   const floatExit = $('#float-exit');
@@ -305,6 +305,8 @@
   // Presentation-mode colour slots: three user-editable colours remembered
   // across sessions (edited with the floating bar's colour picker).
   const floatPalette = { colors: [...DEFAULT_FLOAT_COLORS], slot: 0 };
+  // Which tool's size dropdown is open in the presentation rail (or null).
+  let floatMenuTool = null;
   let renderQueue = [];
   let renderPumpRunning = false;
   let live = null; // Active pointer interaction: { page, pointerId, mode, tool, stroke, liveCanvas, ... }
@@ -338,6 +340,9 @@
   // Rendered base PDF page canvases (no ink) reused when ink changes so a new
   // stroke never forces pdf.js to rasterise the whole page again.
   const thumbBaseCache = new Map();
+  // Keep only the most recently used base rasters: every cached page is a
+  // full 300-px-wide canvas, so an unbounded cache grows with document length.
+  const THUMB_BASE_CACHE_MAX = 24;
 
   // Autosave (notebooks + imported PDFs backed by a library item)
   let autosaveTimer = 0;
@@ -697,6 +702,52 @@
     }
   }
 
+  // Presentation rail per-tool size dropdowns (pen, fineliner, eraser). Only
+  // the active tool opens its dropdown, toggled by tapping it again; the panel
+  // is a child of the rotated rail so it turns 90° and matches the page text.
+  function floatMenuFor(tool) {
+    return floatToolMenus.find((m) => m.dataset.floatMenu === tool) || null;
+  }
+
+  function syncFloatToolMenuUI() {
+    const busy = state.loading || state.exporting;
+    for (const wrap of floatToolWraps) {
+      const tool = wrap.dataset.floatToolWrap;
+      const menu = wrap.querySelector('.float-tool-menu');
+      const btn = wrap.querySelector('.float-tool');
+      const open = !!menu && state.presentation && floatMenuTool === tool;
+      wrap.classList.toggle('is-open', open);
+      if (menu) menu.hidden = !open;
+      if (btn && menu) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!menu) continue;
+      const cfg = TOOL_CONFIG[tool];
+      const size = state.sizes[tool];
+      const slider = wrap.querySelector('.float-tool-menu-slider');
+      const valueEl = wrap.querySelector('.float-tool-menu-value');
+      if (slider) {
+        slider.min = String(cfg.min);
+        slider.max = String(cfg.max);
+        slider.step = String(cfg.step);
+        slider.value = String(size);
+        slider.disabled = !state.pdfDoc || busy;
+        slider.setAttribute('aria-valuetext', `${formatNumber(size)} ${cfg.unit}`);
+      }
+      if (valueEl) valueEl.textContent = `${formatNumber(size)} ${cfg.unit}`;
+    }
+  }
+
+  function closeFloatToolMenu() {
+    if (!floatMenuTool) return;
+    floatMenuTool = null;
+    syncFloatToolMenuUI();
+  }
+
+  function toggleFloatToolMenu(tool) {
+    if (!floatMenuFor(tool)) return;
+    floatMenuTool = floatMenuTool === tool ? null : tool;
+    syncFloatToolMenuUI();
+  }
+
   function syncSizeUI() {
     const tool = state.tool;
     const cfg = TOOL_CONFIG[tool];
@@ -706,7 +757,7 @@
     sizeSlider.step = String(cfg.step);
     sizeSlider.value = String(size);
     sizeValue.textContent = `${formatNumber(size)} ${cfg.unit}`;
-    if (floatSizeValue) floatSizeValue.textContent = `${formatNumber(size)} ${cfg.unit}`;
+    syncFloatToolMenuUI();
     if (state.presentation) layoutFloatBar();
 
     const dotSize =
@@ -979,8 +1030,7 @@
     if (btnFitPage) btnFitPage.disabled = !controlsEnabled;
     if (btnPresent) btnPresent.disabled = !controlsEnabled;
     if (btnFullscreen) btnFullscreen.disabled = !controlsEnabled;
-    if (floatSizeDown) floatSizeDown.disabled = !controlsEnabled;
-    if (floatSizeUp) floatSizeUp.disabled = !controlsEnabled;
+    for (const slider of floatSizeSliders) slider.disabled = !controlsEnabled;
     if (floatZoomOut) floatZoomOut.disabled = !controlsEnabled;
     if (floatZoomIn) floatZoomIn.disabled = !controlsEnabled;
     if (floatFitPage) floatFitPage.disabled = !controlsEnabled;
@@ -1574,6 +1624,7 @@
       let entry = thumbBaseCache.get(page.num);
       if (!entry || !entry.canvas || entry.w !== w || entry.h !== h) {
         if (entry && entry.canvas) releaseCanvas(entry.canvas);
+        thumbBaseCache.delete(page.num);
         const baseCanvas = await renderBaseThumb(page, gen);
         if (!baseCanvas) return;
         if (gen !== thumbGeneration) {
@@ -1581,7 +1632,16 @@
           return;
         }
         entry = { canvas: baseCanvas, w, h };
-        thumbBaseCache.set(page.num, entry);
+      } else {
+        // Touch for LRU ordering.
+        thumbBaseCache.delete(page.num);
+      }
+      thumbBaseCache.set(page.num, entry);
+      while (thumbBaseCache.size > THUMB_BASE_CACHE_MAX) {
+        const oldest = thumbBaseCache.keys().next().value;
+        const stale = thumbBaseCache.get(oldest);
+        thumbBaseCache.delete(oldest);
+        if (stale && stale.canvas) releaseCanvas(stale.canvas);
       }
       if (gen !== thumbGeneration || !canvas.isConnected) return;
       // Cheap path: reuse the cached page raster, then draw only the ink.
@@ -2704,10 +2764,12 @@
   function syncViewModeUI() {
     const present = !!state.presentation;
     const fsView = !!state.fullscreenView;
+    if (!present && floatMenuTool) floatMenuTool = null;
     document.body.classList.toggle('present-mode', present);
     document.body.classList.toggle('fullscreen-view', fsView);
     document.body.classList.toggle('rotate-90', present && state.rotate === 90);
     if (floatBar) floatBar.hidden = !present;
+    if (present) syncFloatToolMenuUI();
     if (floatBar && present) layoutFloatBar();
     if (btnExitFullscreen) btnExitFullscreen.hidden = !fsView;
     if (btnPresent) {
@@ -2731,8 +2793,10 @@
   }
 
   // Re-fits the document for the current view mode, rebuilding page canvases
-  // and observers for the new scroll axis (vertical vs horizontal).
-  function relayoutForViewMode() {
+  // and observers for the new scroll axis (vertical vs horizontal). The page
+  // being read is kept so entering or leaving Rotate & Focus never drops the
+  // reader back at page 1.
+  function relayoutForViewMode(keepPageNum) {
     if (!state.pdfDoc || !state.pages.length) return;
     if (live) finishLive(true);
     clearTimeout(viewerResizeTimer);
@@ -2755,18 +2819,27 @@
     syncHistoryUI();
     activateVisiblePages();
     updatePageIndicator();
+    const keep = clamp(Math.round(Number(keepPageNum) || 1), 1, state.pages.length);
+    if (keep > 1) {
+      scrollToPageNumber(keep);
+    } else {
+      state.currentPage = 1;
+      updatePageIndicator();
+    }
   }
 
   async function enterPresentation() {
     if (!state.pdfDoc || state.loading || state.exporting) return false;
     if (state.presentation) return true;
+    const keepPage = state.currentPage || 1;
     const wasFullscreenView = state.fullscreenView;
     state.fullscreenView = false;
     state.presentation = true;
     state.rotate = 90;
+    floatMenuTool = null;
     preparePresentationPalette();
     syncViewModeUI();
-    relayoutForViewMode();
+    relayoutForViewMode(keepPage);
     if (!wasFullscreenView) await requestAppFullscreen(true);
     fullscreenRequestedByApp = true;
     return true;
@@ -2774,10 +2847,12 @@
 
   async function exitPresentation() {
     if (!state.presentation) return;
+    const keepPage = state.currentPage || 1;
     state.presentation = false;
     state.rotate = 0;
+    floatMenuTool = null;
     syncViewModeUI();
-    relayoutForViewMode();
+    relayoutForViewMode(keepPage);
     if (!state.fullscreenView) {
       fullscreenRequestedByApp = false;
       await requestAppFullscreen(false);
@@ -2787,14 +2862,16 @@
   async function enterFullscreenView() {
     if (!state.pdfDoc || state.loading || state.exporting) return false;
     if (state.fullscreenView) return true;
+    const keepPage = state.currentPage || 1;
     const wasPresentation = state.presentation;
     if (wasPresentation) {
       state.presentation = false;
       state.rotate = 0;
     }
     state.fullscreenView = true;
+    floatMenuTool = null;
     syncViewModeUI();
-    relayoutForViewMode();
+    relayoutForViewMode(keepPage);
     if (!wasPresentation) await requestAppFullscreen(true);
     fullscreenRequestedByApp = true;
     return true;
@@ -2802,9 +2879,10 @@
 
   async function exitFullscreenView() {
     if (!state.fullscreenView) return;
+    const keepPage = state.currentPage || 1;
     state.fullscreenView = false;
     syncViewModeUI();
-    relayoutForViewMode();
+    relayoutForViewMode(keepPage);
     if (!state.presentation) {
       fullscreenRequestedByApp = false;
       await requestAppFullscreen(false);
@@ -2828,6 +2906,7 @@
     state.presentation = false;
     state.rotate = 0;
     state.fullscreenView = false;
+    floatMenuTool = null;
     document.body.classList.remove('present-mode', 'fullscreen-view', 'rotate-90');
     if (floatBar) floatBar.hidden = true;
     if (btnExitFullscreen) btnExitFullscreen.hidden = true;
@@ -2883,6 +2962,24 @@
     if (!canHoldAppendPage() || !stillScrolling || !isViewerAtBottom()) return;
     notebookHoldCooldownUntil = Date.now() + 1500;
     addNotebookPage();
+  }
+
+  // In Rotate & Focus the pages sit on a horizontal right-to-left filmstrip,
+  // so a vertical wheel/trackpad scroll would otherwise do nothing. Translate
+  // vertical scrolling into filmstrip travel: scroll down advances down the
+  // document (toward later pages on the left, decreasing scrollLeft) and
+  // scroll up goes back toward earlier pages on the right (increasing
+  // scrollLeft). Mostly-horizontal trackpad gestures keep native scrolling.
+  function onRotatedWheel(e) {
+    if (!isRotatedView()) return false;
+    const dx = e.deltaX || 0;
+    const dy = e.deltaY || 0;
+    if (!dy || Math.abs(dx) >= Math.abs(dy)) return false;
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? viewer.clientWidth : 1;
+    e.preventDefault();
+    viewer.scrollLeft -= dy * unit;
+    if (notebookHoldStart) cancelNotebookHold();
+    return true;
   }
 
   function onViewerWheel(e) {
@@ -3060,6 +3157,7 @@
     if (!TOOL_CONFIG[tool] || !state.pdfDoc) return;
     if (state.tool === tool) return;
     state.tool = tool;
+    closeFloatToolMenu();
     if (tool !== 'eraser') {
       state.lastInkTool = tool;
       // In Rotate & Focus the floating bar's selected colour slot drives the
@@ -3104,8 +3202,8 @@
     syncHistoryUI();
   }
 
-  function setToolSize(value) {
-    const tool = state.tool;
+  function setToolSize(value, toolName) {
+    const tool = toolName && TOOL_CONFIG[toolName] ? toolName : state.tool;
     const cfg = TOOL_CONFIG[tool];
     const size = clamp(Number(value) || cfg.min, cfg.min, cfg.max);
     state.sizes[tool] = Number(size.toFixed(2));
@@ -4519,6 +4617,12 @@
       }
       return;
     }
+    // ⇧⌘D toggles the light / dark theme.
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && (key === 'D' || key === 'd')) {
+      e.preventDefault();
+      toggleTheme();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (key === 'Escape') {
       if (live) {
@@ -4526,6 +4630,8 @@
         syncHistoryUI();
       } else if (state.settingsOpen) {
         setSettingsOpen(false);
+      } else if (floatMenuTool) {
+        closeFloatToolMenu();
       } else if (state.presentation) {
         exitPresentation();
       } else if (state.fullscreenView) {
@@ -4563,7 +4669,28 @@
     btnExport.addEventListener('click', exportAnnotatedPdf);
 
     for (const btn of toolButtons) {
+      if (btn.closest('#float-bar')) continue;
       btn.addEventListener('click', () => setTool(btn.dataset.tool));
+    }
+    for (const wrap of floatToolWraps) {
+      const tool = wrap.dataset.floatToolWrap;
+      const btn = wrap.querySelector('.float-tool');
+      const slider = wrap.querySelector('.float-tool-menu-slider');
+      const hasMenu = !!floatMenuFor(tool);
+      if (btn) {
+        btn.addEventListener('click', () => {
+          if (state.tool === tool) {
+            if (hasMenu) toggleFloatToolMenu(tool);
+            else closeFloatToolMenu();
+            return;
+          }
+          closeFloatToolMenu();
+          setTool(tool);
+        });
+      }
+      if (slider) {
+        slider.addEventListener('input', () => setToolSize(slider.value, tool));
+      }
     }
     for (const btn of shapeButtons) {
       btn.addEventListener('click', () => setShapeKind(btn.dataset.shape));
@@ -4669,8 +4796,16 @@
     if (btnFullscreen) btnFullscreen.addEventListener('click', toggleFullscreenView);
     if (btnExitFullscreen) btnExitFullscreen.addEventListener('click', exitFullscreenView);
     if (floatExit) floatExit.addEventListener('click', exitPresentation);
-    if (floatSizeDown) floatSizeDown.addEventListener('click', () => adjustSize(-1));
-    if (floatSizeUp) floatSizeUp.addEventListener('click', () => adjustSize(1));
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!floatMenuTool) return;
+        const t = e.target;
+        if (t && t.closest && t.closest('.float-tool-wrap')) return;
+        closeFloatToolMenu();
+      },
+      true
+    );
     if (floatUndo) floatUndo.addEventListener('click', undo);
     if (floatRedo) floatRedo.addEventListener('click', redo);
     if (floatZoomOut) floatZoomOut.addEventListener('click', () => zoomBy(1 / 1.2));
@@ -4699,7 +4834,7 @@
       'wheel',
       (e) => {
         if (!(e.ctrlKey || e.metaKey)) {
-          onViewerWheel(e);
+          if (!onRotatedWheel(e)) onViewerWheel(e);
           return;
         }
         if (!state.pdfDoc || state.loading) return;
@@ -4741,6 +4876,48 @@
   }
 
   // ---------------------------------------------------------------------
+  // Theme (light "reading room" / dark graphite)
+  // ---------------------------------------------------------------------
+
+  const THEME_KEY = 'pdfAnnotator.theme';
+  const btnTheme = $('#btn-theme');
+
+  function applyTheme(theme) {
+    const dark = theme === 'dark';
+    document.body.classList.toggle('theme-dark', dark);
+    if (btnTheme) {
+      btnTheme.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      btnTheme.title = dark
+        ? 'Switch to light theme (⇧⌘D)'
+        : 'Switch to dark theme (⇧⌘D)';
+    }
+  }
+
+  function currentTheme() {
+    return document.body.classList.contains('theme-dark') ? 'dark' : 'light';
+  }
+
+  function setTheme(theme) {
+    applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch (_) {}
+  }
+
+  function toggleTheme() {
+    setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+  }
+
+  function initTheme() {
+    let stored = 'light';
+    try {
+      stored = localStorage.getItem(THEME_KEY) || 'light';
+    } catch (_) {}
+    applyTheme(stored === 'dark' ? 'dark' : 'light');
+    if (btnTheme) btnTheme.addEventListener('click', toggleTheme);
+  }
+
+  // ---------------------------------------------------------------------
   // Init
   // ---------------------------------------------------------------------
 
@@ -4748,6 +4925,7 @@
     if (window.api && window.api.platform) {
       document.body.classList.add(`platform-${window.api.platform}`);
     }
+    initTheme();
     try {
       state.sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === '1';
     } catch (_) {
@@ -4997,7 +5175,12 @@
         fitMode: state.fitMode,
         fitKind: state.fitKind,
         zoom: state.zoom,
-        floatSizeText: floatSizeValue ? floatSizeValue.textContent : '',
+        floatSizeText: (() => {
+          const menu = floatMenuFor(state.tool);
+          const el = menu && menu.querySelector('.float-tool-menu-value');
+          return el ? el.textContent : '';
+        })(),
+        floatMenuOpen: floatMenuTool || '',
         floatZoomText: floatZoomValue ? floatZoomValue.textContent : '',
         floatPalette: floatPalette.colors.slice(),
         floatSlot: floatPalette.slot,
