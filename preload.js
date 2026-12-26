@@ -1,0 +1,34 @@
+'use strict';
+
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  platform: process.platform,
+  openPdf: () => ipcRenderer.invoke('pdf:open'),
+  savePdf: (payload) => ipcRenderer.invoke('pdf:save', payload),
+  // autosave === true lets the main process flush autosave (notebooks + imported PDFs) before closing.
+  setDirty: (dirty, autosave) => ipcRenderer.send('app:set-dirty', !!dirty, !!autosave),
+  closeReady: (ok) => ipcRenderer.send('app:close-ready', !!ok),
+  setFullscreen: (flag) => ipcRenderer.invoke('window:set-fullscreen', !!flag),
+  isFullscreen: () => ipcRenderer.invoke('window:is-fullscreen'),
+  onRequestClose: (callback) => {
+    ipcRenderer.on('app:request-close', () => callback());
+  },
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch (_) {
+      return '';
+    }
+  },
+  onMenuCommand: (callback) => {
+    ipcRenderer.on('menu-command', (_event, command) => callback(command));
+  },
+  // Library (home screen): PDFs and notebooks stored under <project>/data.
+  libraryList: () => ipcRenderer.invoke('library:list'),
+  libraryAdd: (payload) => ipcRenderer.invoke('library:add', payload),
+  libraryOpen: (id) => ipcRenderer.invoke('library:open', id),
+  libraryFindBySource: (sourcePath) => ipcRenderer.invoke('library:find-by-source', sourcePath),
+  libraryUpdate: (payload) => ipcRenderer.invoke('library:update', payload),
+  libraryDelete: (id) => ipcRenderer.invoke('library:delete', id),
+});

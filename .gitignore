@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+data/
+.smoke/
+.scratch/
+.DS_Store
+*.log
+.env
+.tools/

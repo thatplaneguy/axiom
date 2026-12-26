@@ -1,0 +1,5202 @@
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------------
+  // Error collection (useful for debugging and the smoke test)
+  // ---------------------------------------------------------------------
+
+  window.__APP_ERRORS = [];
+  window.addEventListener('error', (e) => {
+    window.__APP_ERRORS.push(String((e.error && e.error.stack) || e.message || e));
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    window.__APP_ERRORS.push('Unhandled rejection: ' + String((e.reason && e.reason.stack) || e.reason));
+  });
+
+  const pdfjsLib = window.pdfjsLib;
+  const PDFLib = window.PDFLib;
+  const Geometry = window.AnnotatorGeometry;
+
+  if (!pdfjsLib || !PDFLib || !Geometry) {
+    window.__APP_ERRORS.push('PDF libraries failed to load');
+    return;
+  }
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('vendor/pdf.worker.min.js', window.location.href).href;
+
+  // ---------------------------------------------------------------------
+  // Constants
+  // ---------------------------------------------------------------------
+
+  const TOOL_CONFIG = {
+    pen: {
+      label: 'Pen',
+      unit: 'pt',
+      min: 0.5,
+      max: 8,
+      step: 0.25,
+      hint: 'Pen — smooth, consistent ink; hold to snap a shape, scribble to erase',
+    },
+    fineliner: {
+      label: 'Fineliner',
+      unit: 'pt',
+      min: 0.5,
+      max: 6,
+      step: 0.25,
+      hint: 'Fineliner — smooth constant-width lines; hold to snap a shape',
+    },
+    highlighter: {
+      label: 'Highlighter',
+      unit: 'pt',
+      min: 6,
+      max: 36,
+      step: 1,
+      hint: 'Highlighter — translucent, text stays visible',
+    },
+    shape: {
+      label: 'Shapes',
+      unit: 'pt',
+      min: 0.75,
+      max: 10,
+      step: 0.25,
+      hint: 'Shapes — rough lines and loops snap into clean shapes',
+    },
+    eraser: {
+      label: 'Eraser',
+      unit: 'px',
+      min: 8,
+      max: 56,
+      step: 2,
+      hint: 'Eraser — removes whole strokes it touches',
+    },
+  };
+
+  const SHAPE_KINDS = ['auto', 'line', 'arrow', 'rect', 'circle', 'triangle', 'diamond', 'star'];
+  const PAPER_LABELS = { lined: 'Lined', squared: 'Squared', graph: 'Graph', dotted: 'Dotted', isometric: 'Isometric' };
+  const PALETTE = ['#111827', '#1d4ed8', '#dc2626', '#059669', '#f59e0b', '#facc15', '#7c3aed', '#db2777'];
+  const HIGHLIGHT_OPACITY = 0.32;
+  const SHAPE_FILL_OPACITY = 0.26;
+  const MAX_DPR = 2;
+  const MAX_EFFECTIVE_SCALE = 3.5;
+  // Keep annotation canvases crisp and anti-aliased even when zoomed far out:
+  // the backing store never drops below this many pixels per PDF point.
+  const MIN_EFFECTIVE_SCALE = 1.25;
+  // Regular pen: intentionally narrow pressure response so thickness stays
+  // consistent (no fountain-pen contrast) while still hinting at stylus input.
+  const PEN_MIN_FACTOR = 0.82;
+  const PEN_PRESSURE_RANGE = 0.36;
+  const NOTEBOOK_HOLD_MS = 900;
+  const NOTEBOOK_HOLD_ACTIVE_MS = 240;
+  const ROTATED_PAGES_PADDING = 16;
+  // Thickness of the viewer's custom scrollbars (see #viewer::-webkit-scrollbar
+  // in styles.css). Rotated filmstrip layout reserves this so a horizontal
+  // scrollbar never shrinks the box enough to spawn a vertical one as well.
+  const VIEWER_SCROLLBAR = 13;
+  const PAGE_PADDING_X = 32;
+  const PRELOAD_MARGIN = 700;
+  const MIN_ZOOM = 0.25;
+  const MAX_ZOOM = 5;
+  const THUMB_WIDTH = 300;
+  const SIDEBAR_KEY = 'pdfAnnotator.sidebarCollapsed';
+  const SETTINGS_KEY = 'pdfAnnotator.toolSettings';
+  const FLOAT_PALETTE_KEY = 'pdfAnnotator.floatPalette';
+  const DEFAULT_FLOAT_COLORS = ['#111827', '#1d4ed8', '#dc2626'];
+  // Width reserved on the right of the rotated filmstrip for the rotated
+  // presentation tool rail, so pages fit beside it and never hide under it.
+  const PRESENT_RAIL_WIDTH = 68;
+  const AUTOSAVE_DELAY = 650;
+  const HOLD_SNAP_MS = 600;
+  const HOLD_RING_DELAY = 140;
+  const HOLD_CANCEL_PX = 16;
+  // A pen resting still on a tablet (or held on Sidecar) keeps reporting tiny
+  // sub-pixel jitter. Movement inside this radius must not restart the hold
+  // countdown or move the progress ring, or a wobbling nib never snaps.
+  const HOLD_JITTER_PX = 7;
+  const HOLD_RING_CIRC = 2 * Math.PI * 11.5;
+  const SMOOTH_SPACING = 1.2;
+  const SHAPE_NAMES = {
+    line: 'line',
+    arrow: 'arrow',
+    rect: 'rectangle',
+    circle: 'circle',
+    triangle: 'triangle',
+    diamond: 'diamond',
+    star: 'star',
+  };
+  const DEFAULT_STABILIZATION = { pen: 35, fineliner: 35, highlighter: 25, shape: 0, eraser: 0 };
+  const STABILIZATION_TOOLS = ['pen', 'fineliner', 'highlighter'];
+  const GESTURE_TOOLS = ['pen', 'fineliner'];
+  const DEFAULT_GESTURES = {
+    pen: { holdShape: true, scribbleErase: true },
+    fineliner: { holdShape: true, scribbleErase: true },
+  };
+  const DEFAULT_PAPER_CHOICES = { lined: 'wide', squared: 'wide', graph: 'narrow', dotted: 'narrow', isometric: 'dots' };
+  const DEFAULT_SIZES = { pen: 2, fineliner: 1.5, highlighter: 16, shape: 2, eraser: 20 };
+
+  // ---------------------------------------------------------------------
+  // DOM references
+  // ---------------------------------------------------------------------
+
+  const $ = (selector) => document.querySelector(selector);
+  const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+
+  const viewer = $('#viewer');
+  const pagesEl = $('#pages');
+  const homeEl = $('#home');
+  const libraryGrid = $('#library-grid');
+  const libraryEmpty = $('#library-empty');
+  const homeSub = $('#home-sub');
+  const loadingEl = $('#loading');
+  const loadingText = $('#loading-text');
+  const dropOverlay = $('#drop-overlay');
+  const toastEl = $('#toast');
+  const confirmOverlay = $('#confirm-overlay');
+  const confirmTitle = $('#confirm-title');
+  const confirmMessage = $('#confirm-message');
+  const confirmOk = $('#confirm-ok');
+  const confirmCancel = $('#confirm-cancel');
+
+  const fileNameEl = $('#file-name');
+  const fileKindEl = $('#file-kind');
+  const dirtyDot = $('#dirty-dot');
+  const btnHome = $('#btn-home');
+  const btnOpen = $('#btn-open');
+  const btnOpenHome = $('#btn-open-home');
+  const btnNewNotebook = $('#btn-new-notebook');
+  const btnExport = $('#btn-export');
+  const exportLabel = $('#export-label');
+
+  const toolButtons = $$('.tool-btn');
+  const shapeBar = $('#shape-bar');
+  const shapeButtons = $$('.shape-btn');
+  const fillButtons = $$('.seg-btn[data-fill]');
+  const shapeTip = $('#shape-tip');
+  const swatchButtons = $$('.swatch[data-color]');
+  const colorInput = $('#color-input');
+  const customSwatch = $('#custom-swatch');
+  const colorGroup = $('#color-group');
+  const sizeSlider = $('#size-slider');
+  const sizeValue = $('#size-value');
+  const sizeDot = $('#size-dot');
+  const btnToolSettings = $('#btn-tool-settings');
+  const settingsPanel = $('#settings-panel');
+  const settingsTitle = $('#settings-title');
+  const settingsClose = $('#settings-close');
+  const settingThickness = $('#setting-thickness');
+  const settingThicknessValue = $('#setting-thickness-value');
+  const settingStabRow = $('#setting-stabilization-row');
+  const settingStab = $('#setting-stabilization');
+  const settingStabValue = $('#setting-stabilization-value');
+  const settingGestures = $('#setting-gestures');
+  const settingHoldShape = $('#setting-hold-shape');
+  const settingScribbleErase = $('#setting-scribble-erase');
+  const settingEmpty = $('#setting-empty');
+  const btnSidebar = $('#btn-sidebar');
+  const btnSidebarCollapse = $('#btn-sidebar-collapse');
+  const sidebarCount = $('#sidebar-count');
+  const thumbList = $('#thumb-list');
+  const btnAddPage = $('#btn-add-page');
+  const btnUndo = $('#btn-undo');
+  const btnRedo = $('#btn-redo');
+  const btnClear = $('#btn-clear');
+  const btnZoomOut = $('#btn-zoom-out');
+  const btnZoomIn = $('#btn-zoom-in');
+  const btnFit = $('#btn-fit');
+  const btnFitPage = $('#btn-fit-page');
+  const zoomLabel = $('#zoom-label');
+  const pageIndicator = $('#page-indicator');
+  const toolHint = $('#tool-hint');
+  const btnPresent = $('#btn-present');
+  const btnFullscreen = $('#btn-fullscreen');
+  const floatBar = $('#float-bar');
+  const floatToolWraps = $$('#float-bar .float-tool-wrap');
+  const floatToolMenus = $$('#float-bar .float-tool-menu');
+  const floatSizeSliders = $$('#float-bar .float-tool-menu-slider');
+  const floatUndo = $('#float-undo');
+  const floatRedo = $('#float-redo');
+  const floatExit = $('#float-exit');
+  const floatSwatchButtons = $$('#float-bar .float-swatch');
+  const floatColorInput = $('#float-color-input');
+  const floatCustomSwatch = $('#float-custom-swatch');
+  const floatZoomOut = $('#float-zoom-out');
+  const floatZoomIn = $('#float-zoom-in');
+  const floatZoomValue = $('#float-zoom-value');
+  const floatFitPage = $('#float-fit-page');
+  const btnExitFullscreen = $('#btn-exit-fullscreen');
+
+  const notebookOverlay = $('#notebook-overlay');
+  const notebookName = $('#notebook-name');
+  const notebookPages = $('#notebook-pages');
+  const notebookCreate = $('#notebook-create');
+  const notebookCancel = $('#notebook-cancel');
+  const notebookPaperOption = $('#notebook-paper-option');
+  const notebookPaperOptionLabel = $('#notebook-paper-option-label');
+  const paperOptions = $$('.paper-option');
+  const linedPat = $('#linedPat');
+  const linedPatLine = $('#linedPatLine');
+  const sqPat = $('#sqPat');
+  const sqPatLine = $('#sqPatLine');
+  const graphPat = $('#graphPat');
+  const graphPatMinor = $('#graphPatMinor');
+  const graphPatMajor = $('#graphPatMajor');
+  const dottedPat = $('#dottedPat');
+  const dottedPatDot = $('#dottedPatDot');
+
+  // ---------------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------------
+
+  const state = {
+    pdfDoc: null,
+    originalBytes: null,
+    fileName: '',
+    filePath: '',
+    numPages: 0,
+    pages: [],
+    tool: 'pen',
+    lastInkTool: 'pen',
+    colors: {
+      pen: '#111827',
+      fineliner: '#1d4ed8',
+      highlighter: '#facc15',
+      shape: '#7c3aed',
+    },
+    sizes: { ...DEFAULT_SIZES },
+    stabilization: { ...DEFAULT_STABILIZATION },
+    gestures: {
+      pen: { ...DEFAULT_GESTURES.pen },
+      fineliner: { ...DEFAULT_GESTURES.fineliner },
+    },
+    settingsOpen: false,
+    shapeKind: 'auto',
+    shapeFill: false,
+    zoom: 1,
+    fitMode: true,
+    // Fit mode keeps its own width/page choice so Fit Width (⌘0) and Fit Page
+    // are separate, predictable commands instead of competing toggles.
+    fitKind: 'width',
+    dirty: false,
+    undoStack: [],
+    redoStack: [],
+    savedTop: null,
+    structureDirty: false,
+    currentPage: 1,
+    loading: false,
+    exporting: false,
+    // Current library entry (PDF or notebook) + notebook metadata.
+    item: null,
+    isNotebook: false,
+    library: [],
+    sidebarCollapsed: false,
+    notebookModalOpen: false,
+    notebookPaper: 'lined',
+    notebookPaperOption: 'wide',
+    notebookPaperChoices: { ...DEFAULT_PAPER_CHOICES },
+    // View modes: presentation = rotated 90° fullscreen + floating bar;
+    // fullscreenView = PDF only, all chrome hidden.
+    presentation: false,
+    rotate: 0,
+    fullscreenView: false,
+  };
+
+  // Runtime-only state (not persisted)
+  const pageByNumber = new Map();
+  const pageByWrapper = new Map();
+  // Presentation-mode colour slots: three user-editable colours remembered
+  // across sessions (edited with the floating bar's colour picker).
+  const floatPalette = { colors: [...DEFAULT_FLOAT_COLORS], slot: 0 };
+  // Which tool's size dropdown is open in the presentation rail (or null).
+  let floatMenuTool = null;
+  let renderQueue = [];
+  let renderPumpRunning = false;
+  let live = null; // Active pointer interaction: { page, pointerId, mode, tool, stroke, liveCanvas, ... }
+  let liveRaf = 0;
+  let redrawRafs = new Map();
+  let scrollRaf = 0;
+  let viewerResizeTimer = 0;
+  let dropDepth = 0;
+  let toastTimer = 0;
+  let toastHideTimer = 0;
+  let confirmResolver = null;
+  let confirmReturnFocus = null;
+  let docLoadToken = 0;
+  let libraryOpening = false;
+  let notebookCreateBusy = false;
+
+  // Notebook "scroll & hold at the end" page append gesture
+  let notebookHoldTimer = 0;
+  let notebookHoldStart = 0;
+  let notebookHoldLastDown = 0;
+  let notebookHoldCooldownUntil = 0;
+  let notebookAppending = false;
+
+  // Sidebar thumbnails (lazy rendered)
+  let thumbObserver = null;
+  let thumbEls = new Map();
+  let thumbQueue = [];
+  let thumbPumpRunning = false;
+  let thumbGeneration = 0;
+  let thumbRefreshTimers = new Map();
+  // Rendered base PDF page canvases (no ink) reused when ink changes so a new
+  // stroke never forces pdf.js to rasterise the whole page again.
+  const thumbBaseCache = new Map();
+  // Keep only the most recently used base rasters: every cached page is a
+  // full 300-px-wide canvas, so an unbounded cache grows with document length.
+  const THUMB_BASE_CACHE_MAX = 24;
+
+  // Autosave (notebooks + imported PDFs backed by a library item)
+  let autosaveTimer = 0;
+  let autosavePromise = null;
+  let fullscreenRequestedByApp = false;
+  // Pages whose strokes changed since the last successful autosave. Each page
+  // carries a revision counter so an edit made while a save is in flight is
+  // never mistaken for saved and dropped.
+  const dirtyInkPages = new Set();
+  const autosaveStats = {
+    saves: 0,
+    lastPages: [],
+    lastBytes: 0,
+    lastMs: 0,
+    lastThumb: false,
+    totalSavedPages: 0,
+  };
+
+  // ---------------------------------------------------------------------
+  // Small helpers
+  // ---------------------------------------------------------------------
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function round2(value) {
+    return Math.round(value * 100) / 100;
+  }
+
+  function formatNumber(value) {
+    return String(Number(Number(value).toFixed(2)));
+  }
+
+  function normalizeHex(value) {
+    let h = String(value || '').trim().toLowerCase();
+    if (!h.startsWith('#')) h = '#' + h;
+    if (/^#[0-9a-f]{3}$/.test(h)) {
+      h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3];
+    }
+    if (!/^#[0-9a-f]{6}$/.test(h)) return '#111827';
+    return h;
+  }
+
+  function hexToRgb(hex) {
+    const h = normalizeHex(hex).slice(1);
+    const n = parseInt(h, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+
+  function hexToRgb01(hex) {
+    const { r, g, b } = hexToRgb(hex);
+    return { r: r / 255, g: g / 255, b: b / 255 };
+  }
+
+  function toUint8Array(data) {
+    if (data instanceof Uint8Array) return data;
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    throw new Error('Unsupported file data');
+  }
+
+  function bytesToBase64(bytes) {
+    const arr = toUint8Array(bytes);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < arr.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, arr.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function base64ToBytes(b64) {
+    const binary = atob(b64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+    return out;
+  }
+
+  function getPage(num) {
+    return pageByNumber.get(num) || null;
+  }
+
+  function activeInkTool() {
+    return state.tool === 'eraser' ? state.lastInkTool : state.tool;
+  }
+
+  function activeColor() {
+    return state.colors[activeInkTool()];
+  }
+
+  function topUndoAction() {
+    return state.undoStack.length ? state.undoStack[state.undoStack.length - 1] : null;
+  }
+
+  function isDirtyNow() {
+    return topUndoAction() !== state.savedTop || !!state.structureDirty;
+  }
+
+  // Record that a page's strokes changed (add, erase, clear, undo, redo). The
+  // revision bump protects edits made while an autosave request is in flight.
+  function markInkDirty(pageOrNum) {
+    const num = typeof pageOrNum === 'number' ? pageOrNum : pageOrNum && pageOrNum.num;
+    const page = getPage(num);
+    if (!page) return;
+    page.inkVersion = (page.inkVersion || 0) + 1;
+    dirtyInkPages.add(num);
+  }
+
+  // Pressure input: real styluses report `pressure` 0..1 on pen events.
+  // Some tablet drivers report the pen as a mouse, so any non-0.5 pressure
+  // signal is trusted too. Mice/trackpads get synthetic velocity pressure
+  // for the pen tool (see pushLivePoint).
+  function eventPressureInfo(e, fallbackType) {
+    const type = (e && e.pointerType) || fallbackType || '';
+    const raw = e && typeof e.pressure === 'number' && isFinite(e.pressure) ? e.pressure : 0;
+    if (type === 'pen') {
+      if (raw > 0) return { p: clamp(raw, 0.04, 1), real: true };
+      return { p: 0.35, real: false };
+    }
+    if (raw > 0 && Math.abs(raw - 0.5) > 0.002) return { p: clamp(raw, 0.04, 1), real: true };
+    return { p: 0.5, real: false };
+  }
+
+  function eventPressure(e, fallbackType) {
+    return eventPressureInfo(e, fallbackType).p;
+  }
+
+  // Maps a stored pressure value (0.04..1) to a width multiplier. The regular
+  // pen deliberately has only a slight response (~0.84x..1.18x) so line weight
+  // stays consistent across strokes, speeds and stylus pressure levels instead
+  // of behaving like a high-contrast fountain pen.
+  function pressureFactor(p) {
+    if (typeof p !== 'number' || !isFinite(p)) return 1;
+    return PEN_MIN_FACTOR + PEN_PRESSURE_RANGE * clamp(p, 0.04, 1);
+  }
+
+  // Smooths pen pressures and adds a gentle taper at both ends of the stroke.
+  function applyPenTaper(stroke) {
+    const pts = stroke.points;
+    const n = pts.length;
+    if (n < 3) return;
+    const ps = pts.map((p) => (typeof p.p === 'number' && isFinite(p.p) ? clamp(p.p, 0.04, 1) : 0.5));
+    const sm = ps.map((v, i) => (i === 0 || i === n - 1 ? v : (ps[i - 1] + 2 * v + ps[i + 1]) / 4));
+    // Taper over the first/last couple of samples (strokes are resampled to a
+    // dense spline, so this stays only a few PDF points long). Because the pen
+    // pressure response is narrow, keep the taper subtle too.
+    const count = Math.max(1, Math.min(2, Math.floor(n / 2)));
+    for (let i = 0; i < count; i++) {
+      const f = 0.66 + 0.34 * (i / count);
+      sm[i] *= f;
+      sm[n - 1 - i] *= f;
+    }
+    for (let i = 0; i < n; i++) pts[i].p = round3(clamp(sm[i], 0.04, 1));
+  }
+
+  function round3(value) {
+    return Math.round(value * 1000) / 1000;
+  }
+
+  // ---------------------------------------------------------------------
+  // Cursor
+  // ---------------------------------------------------------------------
+
+  function makeCircleCursor(sizePx, color, fillAlpha) {
+    const s = Math.max(9, Math.min(200, Math.round(sizePx)));
+    const half = s / 2;
+    const r = Math.max(2, half - 2);
+    const { r: cr, g: cg, b: cb } = hexToRgb(color);
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">` +
+      `<circle cx="${half}" cy="${half}" r="${r}" fill="rgba(${cr},${cg},${cb},${fillAlpha})" stroke="rgba(255,255,255,0.92)" stroke-width="3"/>` +
+      `<circle cx="${half}" cy="${half}" r="${r}" fill="none" stroke="${normalizeHex(color)}" stroke-width="1.25"/>` +
+      `</svg>`;
+    return `url("data:image/svg+xml;base64,${btoa(svg)}") ${half} ${half}, crosshair`;
+  }
+
+  let cursorCache = { key: '', value: '' };
+
+  function currentCursor() {
+    // Rebuilding the base64 SVG cursor on every zoom/size tick is wasteful and
+    // identical across all pages; cache the last result.
+    let key;
+    if (state.tool === 'eraser') {
+      key = `eraser|${state.sizes.eraser}`;
+      if (cursorCache.key !== key) {
+        cursorCache = { key, value: makeCircleCursor(state.sizes.eraser, '#334155', 0.14) };
+      }
+      return cursorCache.value;
+    }
+    if (state.tool === 'shape') {
+      const screenSize = Math.max(10, Math.min(180, Math.round(state.sizes.shape * state.zoom + 4)));
+      key = `shape|${screenSize}|${state.colors.shape}`;
+      if (cursorCache.key !== key) {
+        cursorCache = { key, value: makeCircleCursor(screenSize, state.colors.shape, 0.07) };
+      }
+      return cursorCache.value;
+    }
+    const tool = activeInkTool();
+    const screenSize = Math.max(10, Math.min(180, Math.round(state.sizes[tool] * state.zoom + 4)));
+    const color = activeColor();
+    key = `${tool}|${screenSize}|${color}`;
+    if (cursorCache.key !== key) {
+      cursorCache = {
+        key,
+        value: makeCircleCursor(screenSize, color, tool === 'highlighter' ? 0.22 : 0.07),
+      };
+    }
+    return cursorCache.value;
+  }
+
+  function applyCursor() {
+    const cursor = currentCursor();
+    for (const page of state.pages) {
+      if (page.wrapper) page.wrapper.style.cursor = cursor;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // UI synchronisation
+  // ---------------------------------------------------------------------
+
+  function updateFileInfo() {
+    const hasDoc = !!state.pdfDoc;
+    if (!hasDoc) {
+      fileNameEl.textContent = 'Library';
+      fileNameEl.title = '';
+      fileKindEl.hidden = true;
+      document.title = 'Axiom';
+      return;
+    }
+    const displayName = state.item && state.item.kind === 'notebook' ? state.item.title || state.fileName : state.fileName;
+    fileNameEl.textContent = displayName;
+    fileNameEl.title = state.filePath || state.fileName || displayName;
+    fileKindEl.hidden = !state.isNotebook;
+    document.title = `${state.dirty ? '● ' : ''}${displayName} — Axiom`;
+  }
+
+  function syncToolUI() {
+    for (const btn of toolButtons) {
+      const active = btn.dataset.tool === state.tool;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    syncShapeUI();
+  }
+
+  function syncShapeUI() {
+    const controlsEnabled = !!state.pdfDoc && !(state.loading || state.exporting);
+    for (const btn of shapeButtons) {
+      const on = btn.dataset.shape === state.shapeKind;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.disabled = !controlsEnabled;
+    }
+    const fillApplies = state.shapeKind !== 'line' && state.shapeKind !== 'arrow';
+    for (const btn of fillButtons) {
+      const on = (btn.dataset.fill === '1') === !!state.shapeFill;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.disabled = !controlsEnabled || !fillApplies;
+    }
+    shapeBar.hidden = state.tool !== 'shape' || !state.pdfDoc;
+    if (state.shapeKind === 'auto') {
+      shapeTip.textContent = 'Draw a rough shape — it snaps to a clean one';
+    } else if (state.shapeKind === 'line' || state.shapeKind === 'arrow') {
+      shapeTip.textContent = `Drag to draw a ${state.shapeKind === 'line' ? 'straight line' : 'arrow'}`;
+    } else {
+      shapeTip.textContent = `Drag from corner to corner — snaps to a ${state.shapeKind}`;
+    }
+  }
+
+  function syncColorUI() {
+    const active = normalizeHex(activeColor());
+    for (const btn of swatchButtons) {
+      btn.classList.toggle('is-active', normalizeHex(btn.dataset.color) === active);
+    }
+    const isCustom = !PALETTE.includes(active);
+    customSwatch.classList.toggle('is-active', isCustom);
+    customSwatch.style.setProperty('--c', active);
+    if (colorInput.value !== active) colorInput.value = active;
+    syncFloatColorUI();
+  }
+
+  // Presentation colours: three user-editable slots (the selected slot is the
+  // ink colour used in Rotate & Focus) plus a picker that replaces the selected
+  // slot. Selected colours persist in localStorage until edited again.
+  function syncFloatColorUI() {
+    if (!floatSwatchButtons.length) return;
+    const active = normalizeHex(activeColor());
+    // While presenting, if the ink colour was changed elsewhere to one of the
+    // slot colours, follow it so the highlighted slot always shows real ink.
+    if (state.presentation) {
+      for (let i = 0; i < floatPalette.colors.length; i++) {
+        if (normalizeHex(floatPalette.colors[i]) === active) {
+          if (floatPalette.slot !== i) {
+            floatPalette.slot = i;
+            saveFloatPalette();
+          }
+          break;
+        }
+      }
+    }
+    for (let i = 0; i < floatSwatchButtons.length; i++) {
+      const btn = floatSwatchButtons[i];
+      const c = normalizeHex(floatPalette.colors[i]);
+      btn.style.setProperty('--c', c);
+      const on = i === floatPalette.slot;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.title = `Colour ${i + 1} (${c}) — select, then pick a new colour with the picker`;
+    }
+    const slotColor = normalizeHex(floatPalette.colors[floatPalette.slot] || active);
+    if (floatCustomSwatch) floatCustomSwatch.style.setProperty('--c', slotColor);
+    if (floatColorInput && floatColorInput.value !== slotColor) floatColorInput.value = slotColor;
+  }
+
+  function selectFloatSlot(index) {
+    const i = Number(index);
+    if (!Number.isInteger(i) || i < 0 || i >= floatPalette.colors.length) return;
+    floatPalette.slot = i;
+    saveFloatPalette();
+    if (state.pdfDoc) setColor(floatPalette.colors[i]);
+    syncFloatColorUI();
+  }
+
+  function setFloatSlotColor(color) {
+    const c = normalizeHex(color);
+    floatPalette.colors[floatPalette.slot] = c;
+    saveFloatPalette();
+    if (state.pdfDoc) setColor(c);
+    syncFloatColorUI();
+  }
+
+  // On entering Rotate & Focus, make the selected presentation slot the
+  // active ink colour: keep the current colour if it is already one of the
+  // three slots (selecting that slot), otherwise use the selected slot.
+  function preparePresentationPalette() {
+    const active = normalizeHex(activeColor());
+    let match = -1;
+    for (let i = 0; i < floatPalette.colors.length; i++) {
+      if (normalizeHex(floatPalette.colors[i]) === active) {
+        match = i;
+        break;
+      }
+    }
+    if (match >= 0) floatPalette.slot = match;
+    const target = normalizeHex(floatPalette.colors[floatPalette.slot]);
+    saveFloatPalette();
+    if (state.pdfDoc && normalizeHex(state.colors[activeInkTool()]) !== target) {
+      state.colors[activeInkTool()] = target;
+      syncColorUI();
+      syncSizeUI();
+      applyCursor();
+    } else {
+      syncFloatColorUI();
+    }
+  }
+
+  // Presentation rail per-tool size dropdowns (pen, fineliner, eraser). Only
+  // the active tool opens its dropdown, toggled by tapping it again; the panel
+  // is a child of the rotated rail so it turns 90° and matches the page text.
+  function floatMenuFor(tool) {
+    return floatToolMenus.find((m) => m.dataset.floatMenu === tool) || null;
+  }
+
+  function syncFloatToolMenuUI() {
+    const busy = state.loading || state.exporting;
+    for (const wrap of floatToolWraps) {
+      const tool = wrap.dataset.floatToolWrap;
+      const menu = wrap.querySelector('.float-tool-menu');
+      const btn = wrap.querySelector('.float-tool');
+      const open = !!menu && state.presentation && floatMenuTool === tool;
+      wrap.classList.toggle('is-open', open);
+      if (menu) menu.hidden = !open;
+      if (btn && menu) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!menu) continue;
+      const cfg = TOOL_CONFIG[tool];
+      const size = state.sizes[tool];
+      const slider = wrap.querySelector('.float-tool-menu-slider');
+      const valueEl = wrap.querySelector('.float-tool-menu-value');
+      if (slider) {
+        slider.min = String(cfg.min);
+        slider.max = String(cfg.max);
+        slider.step = String(cfg.step);
+        slider.value = String(size);
+        slider.disabled = !state.pdfDoc || busy;
+        slider.setAttribute('aria-valuetext', `${formatNumber(size)} ${cfg.unit}`);
+      }
+      if (valueEl) valueEl.textContent = `${formatNumber(size)} ${cfg.unit}`;
+    }
+  }
+
+  function closeFloatToolMenu() {
+    if (!floatMenuTool) return;
+    floatMenuTool = null;
+    syncFloatToolMenuUI();
+  }
+
+  function toggleFloatToolMenu(tool) {
+    if (!floatMenuFor(tool)) return;
+    floatMenuTool = floatMenuTool === tool ? null : tool;
+    syncFloatToolMenuUI();
+  }
+
+  function syncSizeUI() {
+    const tool = state.tool;
+    const cfg = TOOL_CONFIG[tool];
+    const size = state.sizes[tool];
+    sizeSlider.min = String(cfg.min);
+    sizeSlider.max = String(cfg.max);
+    sizeSlider.step = String(cfg.step);
+    sizeSlider.value = String(size);
+    sizeValue.textContent = `${formatNumber(size)} ${cfg.unit}`;
+    syncFloatToolMenuUI();
+    if (state.presentation) layoutFloatBar();
+
+    const dotSize =
+      tool === 'eraser'
+        ? clamp(4 + (size / cfg.max) * 16, 6, 20)
+        : clamp(3 + (size / cfg.max) * 15, 3, 20);
+    sizeDot.style.width = `${dotSize}px`;
+    sizeDot.style.height = `${dotSize}px`;
+    if (tool === 'eraser') {
+      sizeDot.style.background = 'transparent';
+      sizeDot.style.border = '2px solid #cbd5e1';
+      sizeDot.style.boxSizing = 'border-box';
+    } else {
+      sizeDot.style.background = activeColor();
+      sizeDot.style.border = 'none';
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Per-tool settings (thickness, stabilisation, gestures)
+  // ---------------------------------------------------------------------
+
+  function loadFloatPalette() {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(localStorage.getItem(FLOAT_PALETTE_KEY) || 'null');
+    } catch (_) {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    if (Array.isArray(parsed.colors)) {
+      for (let i = 0; i < floatPalette.colors.length; i++) {
+        const raw = parsed.colors[i];
+        if (typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw.trim())) {
+          floatPalette.colors[i] = raw.trim().toLowerCase();
+        }
+      }
+    }
+    const slot = Number(parsed.slot);
+    if (Number.isInteger(slot) && slot >= 0 && slot < floatPalette.colors.length) floatPalette.slot = slot;
+  }
+
+  function saveFloatPalette() {
+    try {
+      localStorage.setItem(
+        FLOAT_PALETTE_KEY,
+        JSON.stringify({ colors: floatPalette.colors.slice(), slot: floatPalette.slot })
+      );
+    } catch (_) {}
+  }
+
+  function loadToolSettings() {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    } catch (_) {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    if (parsed.stabilization && typeof parsed.stabilization === 'object') {
+      for (const tool of Object.keys(state.stabilization)) {
+        const v = Number(parsed.stabilization[tool]);
+        if (isFinite(v)) state.stabilization[tool] = clamp(Math.round(v), 0, 100);
+      }
+    }
+    if (parsed.gestures && typeof parsed.gestures === 'object') {
+      for (const tool of Object.keys(state.gestures)) {
+        const g = parsed.gestures[tool];
+        if (!g || typeof g !== 'object') continue;
+        if (typeof g.holdShape === 'boolean') state.gestures[tool].holdShape = g.holdShape;
+        if (typeof g.scribbleErase === 'boolean') state.gestures[tool].scribbleErase = g.scribbleErase;
+      }
+    }
+    if (parsed.sizes && typeof parsed.sizes === 'object') {
+      for (const tool of Object.keys(state.sizes)) {
+        const cfg = TOOL_CONFIG[tool];
+        const v = Number(parsed.sizes[tool]);
+        if (cfg && isFinite(v)) state.sizes[tool] = Number(clamp(v, cfg.min, cfg.max).toFixed(2));
+      }
+    }
+  }
+
+  function saveToolSettings() {
+    try {
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({
+          stabilization: state.stabilization,
+          gestures: state.gestures,
+          sizes: state.sizes,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function syncSettingsUI() {
+    const tool = state.tool;
+    const cfg = TOOL_CONFIG[tool];
+    const hasDoc = !!state.pdfDoc;
+    const busy = state.loading || state.exporting;
+    btnToolSettings.disabled = !hasDoc || busy;
+    btnToolSettings.classList.toggle('is-active', state.settingsOpen);
+    btnToolSettings.setAttribute('aria-pressed', state.settingsOpen ? 'true' : 'false');
+    settingsPanel.hidden = !(state.settingsOpen && hasDoc);
+    if (!hasDoc || !cfg) return;
+    settingsTitle.textContent = `${cfg.label} settings`;
+    const size = state.sizes[tool];
+    settingThickness.min = String(cfg.min);
+    settingThickness.max = String(cfg.max);
+    settingThickness.step = String(cfg.step);
+    settingThickness.value = String(size);
+    settingThicknessValue.textContent = `${formatNumber(size)} ${cfg.unit}`;
+    const showStab = STABILIZATION_TOOLS.includes(tool);
+    settingStabRow.hidden = !showStab;
+    if (showStab) {
+      const v = state.stabilization[tool] || 0;
+      settingStab.value = String(v);
+      settingStabValue.textContent = `${v}%`;
+    }
+    const showGestures = GESTURE_TOOLS.includes(tool);
+    settingGestures.hidden = !showGestures;
+    if (showGestures) {
+      settingHoldShape.checked = !!state.gestures[tool].holdShape;
+      settingScribbleErase.checked = !!state.gestures[tool].scribbleErase;
+    }
+    settingEmpty.hidden = tool !== 'eraser';
+  }
+
+  function setSettingsOpen(open) {
+    state.settingsOpen = !!open && !!state.pdfDoc && !(state.loading || state.exporting);
+    syncSettingsUI();
+  }
+
+  function toggleSettings() {
+    setSettingsOpen(!state.settingsOpen);
+  }
+
+  function setStabilization(tool, value) {
+    if (!(tool in state.stabilization)) return;
+    state.stabilization[tool] = clamp(Math.round(Number(value) || 0), 0, 100);
+    saveToolSettings();
+    syncSettingsUI();
+  }
+
+  function setGesture(tool, name, enabled) {
+    if (!state.gestures[tool] || !(name in state.gestures[tool])) return;
+    state.gestures[tool][name] = !!enabled;
+    saveToolSettings();
+    syncSettingsUI();
+  }
+
+  function syncZoomUI() {
+    const pct = `${Math.round(state.zoom * 100)}%`;
+    zoomLabel.textContent = pct;
+    if (floatZoomValue) floatZoomValue.textContent = pct;
+    const rot = isRotatedView();
+    // In the rotated view both fit commands show the whole sheet, so the rail
+    // button reads as active for either fit kind while a fit is engaged.
+    btnFit.classList.toggle('is-active', state.fitMode && state.fitKind === 'width');
+    if (btnFitPage) btnFitPage.classList.toggle('is-active', state.fitMode && state.fitKind === 'page');
+    if (floatFitPage) {
+      const active = state.fitMode && (rot || state.fitKind === 'page');
+      floatFitPage.classList.toggle('is-active', active);
+    }
+    if (state.presentation) layoutFloatBar();
+  }
+
+  function updateClearButton() {
+    const page = getPage(state.currentPage);
+    const busy = state.loading || state.exporting;
+    btnClear.disabled = !state.pdfDoc || busy || !!live || !page || page.strokes.length === 0;
+  }
+
+  function syncHistoryUI() {
+    const busy = state.loading || state.exporting;
+    const hasDoc = !!state.pdfDoc;
+    const undoOff = !hasDoc || busy || !!live || state.undoStack.length === 0;
+    const redoOff = !hasDoc || busy || !!live || state.redoStack.length === 0;
+    btnUndo.disabled = undoOff;
+    btnRedo.disabled = redoOff;
+    if (floatUndo) floatUndo.disabled = undoOff;
+    if (floatRedo) floatRedo.disabled = redoOff;
+    updateClearButton();
+  }
+
+  function syncDirtyUI() {
+    const dirty = isDirtyNow();
+    const changed = dirty !== state.dirty;
+    state.dirty = dirty;
+    dirtyDot.hidden = !dirty;
+    if (window.api && typeof window.api.setDirty === 'function') window.api.setDirty(dirty, !!state.item);
+    if (changed) updateFileInfo();
+    if (dirty && state.item && !state.loading) scheduleAutosave();
+  }
+
+  function updateStatusHint() {
+    if (!state.pdfDoc) {
+      toolHint.textContent = 'Open a PDF or create a notebook to begin';
+      return;
+    }
+    toolHint.textContent = TOOL_CONFIG[state.tool].hint;
+  }
+
+  function updatePageIndicator() {
+    if (!state.pdfDoc || !state.pages.length) {
+      pageIndicator.textContent = 'Library';
+      setActiveThumb(0, false);
+      return;
+    }
+    const vr = viewer.getBoundingClientRect();
+    const rotated = isRotatedView();
+    const referenceY = vr.top + viewer.clientHeight * 0.42;
+    const usableW = rotated ? Math.max(1, viewer.clientWidth - PRESENT_RAIL_WIDTH) : viewer.clientWidth;
+    const referenceX = vr.left + usableW * 0.5;
+    let best = state.pages[0];
+    let bestDist = Infinity;
+    for (const page of state.pages) {
+      if (!page.wrapper) continue;
+      const r = page.wrapper.getBoundingClientRect();
+      let dist = 0;
+      if (rotated) {
+        // Pages are laid out horizontally when the view is rotated 90°.
+        if (referenceX < r.left) dist = r.left - referenceX;
+        else if (referenceX > r.right) dist = referenceX - r.right;
+      } else if (referenceY < r.top) dist = r.top - referenceY;
+      else if (referenceY > r.bottom) dist = referenceY - r.bottom;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = page;
+        if (dist === 0) break;
+      }
+    }
+    pageIndicator.textContent = `Page ${best.num} of ${state.numPages}`;
+    if (best.num !== state.currentPage) {
+      state.currentPage = best.num;
+      updateClearButton();
+    }
+    setActiveThumb(best.num, true);
+  }
+
+  function refreshChrome() {
+    const hasDoc = !!state.pdfDoc;
+    const busy = state.loading || state.exporting;
+    const controlsEnabled = hasDoc && !busy;
+
+    document.body.classList.toggle('has-document', hasDoc);
+
+    for (const btn of toolButtons) btn.disabled = !controlsEnabled;
+    for (const btn of swatchButtons) btn.disabled = !controlsEnabled;
+    colorInput.disabled = !controlsEnabled;
+    customSwatch.classList.toggle('is-disabled', !controlsEnabled);
+    sizeSlider.disabled = !controlsEnabled;
+
+    btnOpen.disabled = busy;
+    btnOpenHome.disabled = busy;
+    btnNewNotebook.disabled = busy;
+    btnHome.disabled = busy;
+    btnExport.disabled = !hasDoc || busy;
+    exportLabel.textContent = state.exporting ? 'Exporting…' : 'Export PDF';
+    fileKindEl.hidden = !(hasDoc && state.isNotebook);
+
+    btnSidebar.disabled = !hasDoc || busy;
+    btnSidebarCollapse.disabled = !hasDoc || busy;
+    btnAddPage.hidden = !(hasDoc && state.isNotebook);
+    btnAddPage.disabled = busy;
+
+    btnZoomIn.disabled = !controlsEnabled;
+    btnZoomOut.disabled = !controlsEnabled;
+    btnFit.disabled = !controlsEnabled;
+    if (btnFitPage) btnFitPage.disabled = !controlsEnabled;
+    if (btnPresent) btnPresent.disabled = !controlsEnabled;
+    if (btnFullscreen) btnFullscreen.disabled = !controlsEnabled;
+    for (const slider of floatSizeSliders) slider.disabled = !controlsEnabled;
+    if (floatZoomOut) floatZoomOut.disabled = !controlsEnabled;
+    if (floatZoomIn) floatZoomIn.disabled = !controlsEnabled;
+    if (floatFitPage) floatFitPage.disabled = !controlsEnabled;
+    for (const btn of floatSwatchButtons) btn.disabled = !controlsEnabled;
+    if (floatColorInput) floatColorInput.disabled = !controlsEnabled;
+    if (floatCustomSwatch) floatCustomSwatch.classList.toggle('is-disabled', !controlsEnabled);
+    if (floatExit) floatExit.disabled = false;
+
+    syncShapeUI();
+    syncSettingsUI();
+    syncHistoryUI();
+    syncZoomUI();
+    syncViewModeUI();
+    updateFileInfo();
+    updateStatusHint();
+  }
+
+  function showLoading(show, text) {
+    loadingEl.hidden = !show;
+    if (text) loadingText.textContent = text;
+  }
+
+  function toast(message, type = 'info', durationMs = 3200) {
+    clearTimeout(toastTimer);
+    clearTimeout(toastHideTimer);
+    toastEl.textContent = message;
+    toastEl.className = `toast ${type}`;
+    // Force a style flush so the transition plays even on rapid repeated toasts.
+    void toastEl.offsetWidth;
+    toastEl.classList.add('show');
+    toastTimer = setTimeout(() => {
+      toastEl.classList.remove('show');
+    }, durationMs);
+  }
+
+  // In-app confirmation dialog (returns a Promise<boolean>). Avoids native
+  // window.confirm(), which blocks the renderer and cannot be styled.
+  function confirmDialog({ title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel' }) {
+    if (confirmResolver) closeConfirm(false);
+    return new Promise((resolve) => {
+      confirmResolver = resolve;
+      confirmReturnFocus = document.activeElement;
+      confirmTitle.textContent = title;
+      confirmMessage.textContent = message;
+      confirmOk.textContent = confirmLabel;
+      confirmCancel.textContent = cancelLabel;
+      confirmOverlay.hidden = false;
+      // Focus Cancel by default so a stray Enter/Space never discards work.
+      try {
+        confirmCancel.focus({ preventScroll: true });
+      } catch (_) {}
+    });
+  }
+
+  function closeConfirm(result) {
+    if (!confirmResolver) return;
+    const resolve = confirmResolver;
+    confirmResolver = null;
+    confirmOverlay.hidden = true;
+    const target = confirmReturnFocus;
+    confirmReturnFocus = null;
+    if (target && typeof target.focus === 'function' && document.contains(target)) {
+      try {
+        target.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+    resolve(!!result);
+  }
+
+  function setControlsBusy() {
+    refreshChrome();
+  }
+
+  // ---------------------------------------------------------------------
+  // Stroke geometry + rendering
+  // ---------------------------------------------------------------------
+
+  function distSq(ax, ay, bx, by) {
+    const dx = ax - bx;
+    const dy = ay - by;
+    return dx * dx + dy * dy;
+  }
+
+  function distToSegmentSq(px, py, ax, ay, bx, by) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = lenSq ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
+    t = clamp(t, 0, 1);
+    const cx = ax + t * dx;
+    const cy = ay + t * dy;
+    return distSq(px, py, cx, cy);
+  }
+
+  function widthFactorAt(stroke, pt) {
+    if (stroke.tool !== 'pen') return 1;
+    return pressureFactor(pt.p);
+  }
+
+  function tracePolyline(ctx, pts, sx, sy, closed) {
+    if (!pts.length) return;
+    ctx.moveTo(pts[0].x * sx, pts[0].y * sy);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x * sx, pts[i].y * sy);
+    if (closed) ctx.closePath();
+  }
+
+  // Cache variable-width ribbon outlines built in canvas pixel space. Strokes
+  // are immutable once committed, so redrawing a page (or its thumbnail) can
+  // reuse the polygon instead of rebuilding it for every stroke on every frame.
+  const ribbonCache = new WeakMap();
+
+  function penRibbonOutline(stroke, sx, sy) {
+    const key = `${sx.toFixed(3)}x${sy.toFixed(3)}`;
+    // Only cache immutable strokes. Live previews and in-progress strokes are
+    // still growing (their point array is replaced on commit), so caching an
+    // early outline would draw a stale dot/stub after the pointer is lifted.
+    const cacheable = !stroke.livePreview;
+    const cached = cacheable ? ribbonCache.get(stroke) : null;
+    if (cached && cached.key === key && cached.points === stroke.points) return cached.outline;
+    const pts = stroke.points;
+    const n = pts.length;
+    const scaled = new Array(n);
+    const halfWidths = new Array(n);
+    const scale = (sx + sy) / 2;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      scaled[i] = { x: p.x * sx, y: p.y * sy };
+      halfWidths[i] = Math.max(0.12, (stroke.width * widthFactorAt(stroke, p) * scale) / 2);
+    }
+    const outline = Geometry.buildRibbonOutline(scaled, halfWidths);
+    if (cacheable) ribbonCache.set(stroke, { key, points: pts, outline });
+    return outline;
+  }
+
+  function renderStroke(ctx, stroke, sx, sy) {
+    const pts = stroke.points;
+    if (!pts || !pts.length) return;
+    const scale = (sx + sy) / 2;
+    const baseAlpha = stroke.opacity == null ? 1 : stroke.opacity;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = stroke.color;
+    ctx.fillStyle = stroke.color;
+    ctx.globalAlpha = baseAlpha;
+    ctx.globalCompositeOperation = 'source-over';
+
+    if (stroke.tool === 'shape') {
+      const lw = Math.max(0.35, stroke.width * scale);
+      if (stroke.fill && stroke.fillPaths && stroke.fillPaths.length) {
+        ctx.save();
+        ctx.globalAlpha = baseAlpha * SHAPE_FILL_OPACITY;
+        for (const poly of stroke.fillPaths) {
+          if (!poly || poly.length < 3) continue;
+          ctx.beginPath();
+          tracePolyline(ctx, poly, sx, sy, true);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      ctx.lineWidth = lw;
+      for (const path of stroke.linePaths || []) {
+        if (!path.points || !path.points.length) continue;
+        if (path.points.length === 1 && !path.closed) {
+          ctx.beginPath();
+          ctx.arc(path.points[0].x * sx, path.points[0].y * sy, lw / 2, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+        ctx.beginPath();
+        tracePolyline(ctx, path.points, sx, sy, !!path.closed);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (pts.length === 1) {
+      const w = stroke.width * widthFactorAt(stroke, pts[0]) * scale;
+      ctx.beginPath();
+      ctx.arc(pts[0].x * sx, pts[0].y * sy, Math.max(0.4, w / 2), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    if (stroke.tool === 'highlighter' || stroke.tool === 'fineliner') {
+      ctx.lineWidth = Math.max(0.4, stroke.width * scale);
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * sx, pts[0].y * sy);
+      if (pts.length === 2) {
+        ctx.lineTo(pts[1].x * sx, pts[1].y * sy);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const p = pts[i];
+          const n = pts[i + 1];
+          const mx = ((p.x + n.x) / 2) * sx;
+          const my = ((p.y + n.y) / 2) * sy;
+          ctx.quadraticCurveTo(p.x * sx, p.y * sy, mx, my);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x * sx, last.y * sy);
+      }
+      ctx.stroke();
+    } else {
+      // Pen: fill one smooth variable-width ribbon polygon (round caps and
+      // joins). This is scale-independent: no segment beads, seams or angular
+      // artifacts at any zoom level, and it is far faster than stroking each
+      // segment individually.
+      const outline = penRibbonOutline(stroke, sx, sy);
+      if (outline && outline.length >= 3) {
+        ctx.beginPath();
+        tracePolyline(ctx, outline, 1, 1, true);
+        ctx.fill('nonzero');
+      } else {
+        // Degenerate fallback (should be rare): a round dot at the first point.
+        const a = pts[0];
+        const w = Math.max(0.4, stroke.width * widthFactorAt(stroke, a) * scale);
+        ctx.beginPath();
+        ctx.arc(a.x * sx, a.y * sy, w / 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function strokeHitTest(stroke, pt, radius) {
+    const pts = stroke.points;
+    if (stroke.tool === 'shape') {
+      const reach = radius + stroke.width / 2;
+      const r2 = reach * reach;
+      for (const path of stroke.linePaths || []) {
+        const pp = path.points || [];
+        if (!pp.length) continue;
+        if (pp.length === 1) {
+          if (distSq(pt.x, pt.y, pp[0].x, pp[0].y) <= r2) return true;
+          continue;
+        }
+        const n = path.closed ? pp.length : pp.length - 1;
+        for (let i = 0; i < n; i++) {
+          const a = pp[i];
+          const b = pp[(i + 1) % pp.length];
+          if (distToSegmentSq(pt.x, pt.y, a.x, a.y, b.x, b.y) <= r2) return true;
+        }
+      }
+      if (stroke.fill) {
+        for (const poly of stroke.fillPaths || []) {
+          if (poly.length >= 3 && Geometry.pointInPolygon(pt, poly)) return true;
+        }
+      }
+      return false;
+    }
+    const reach = radius + stroke.width / 2;
+    const r2 = reach * reach;
+    if (!pts || !pts.length) return false;
+    if (pts.length === 1) return distSq(pt.x, pt.y, pts[0].x, pts[0].y) <= r2;
+    for (let i = 1; i < pts.length; i++) {
+      if (distToSegmentSq(pt.x, pt.y, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y) <= r2) return true;
+    }
+    return false;
+  }
+
+  function simplifyPolyline(points, tolerance) {
+    if (points.length <= 2) return points.slice();
+    const sqTol = tolerance * tolerance;
+    const keep = new Uint8Array(points.length);
+    keep[0] = 1;
+    keep[points.length - 1] = 1;
+    const stack = [[0, points.length - 1]];
+    while (stack.length) {
+      const range = stack.pop();
+      const first = range[0];
+      const last = range[1];
+      let maxSq = 0;
+      let index = -1;
+      const a = points[first];
+      const b = points[last];
+      for (let i = first + 1; i < last; i++) {
+        const d = distToSegmentSq(points[i].x, points[i].y, a.x, a.y, b.x, b.y);
+        if (d > maxSq) {
+          maxSq = d;
+          index = i;
+        }
+      }
+      if (maxSq > sqTol && index !== -1) {
+        keep[index] = 1;
+        stack.push([first, index], [index, last]);
+      }
+    }
+    const out = [];
+    for (let i = 0; i < points.length; i++) {
+      if (keep[i]) out.push(points[i]);
+    }
+    return out;
+  }
+
+  // Builds a single closed outline polygon (round caps, miter-limited joins)
+  // around a highlight stroke. Points are in PDF user space (y up).
+  function buildHighlightOutline(pts, halfWidth) {
+    const n = pts.length;
+    if (n < 2) return null;
+    const r = halfWidth;
+    const dirs = [];
+    for (let i = 0; i < n; i++) {
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(n - 1, i + 1)];
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      dirs.push({ x: dx / len, y: dy / len });
+    }
+    const left = [];
+    const right = [];
+    for (let i = 0; i < n; i++) {
+      const t = dirs[i];
+      const nx = -t.y;
+      const ny = t.x;
+      let m = 1;
+      if (i > 0 && i < n - 1) {
+        const prev = dirs[i - 1];
+        const dot = clamp(prev.x * t.x + prev.y * t.y, -1, 1);
+        const cosHalf = Math.sqrt(Math.max(0.25, (1 + dot) / 2));
+        m = Math.min(1.6, 1 / cosHalf);
+      }
+      left.push({ x: pts[i].x + nx * r * m, y: pts[i].y + ny * r * m });
+      right.push({ x: pts[i].x - nx * r * m, y: pts[i].y - ny * r * m });
+    }
+
+    const poly = [];
+    const arcSteps = 6;
+
+    // Start cap: left normal -> behind -> right normal.
+    const t0 = Math.atan2(dirs[0].y, dirs[0].x);
+    for (let k = 0; k <= arcSteps; k++) {
+      const ang = t0 + Math.PI / 2 + (Math.PI * k) / arcSteps;
+      poly.push({ x: pts[0].x + Math.cos(ang) * r, y: pts[0].y + Math.sin(ang) * r });
+    }
+    // Right side, start -> end (index 0 is already part of the start cap).
+    for (let i = 1; i < n; i++) poly.push(right[i]);
+    // End cap: right normal -> forward -> left normal.
+    const tn = Math.atan2(dirs[n - 1].y, dirs[n - 1].x);
+    for (let k = 1; k <= arcSteps; k++) {
+      const ang = tn - Math.PI / 2 + (Math.PI * k) / arcSteps;
+      poly.push({ x: pts[n - 1].x + Math.cos(ang) * r, y: pts[n - 1].y + Math.sin(ang) * r });
+    }
+    // Left side, end -> start.
+    for (let i = n - 2; i >= 1; i--) poly.push(left[i]);
+    return poly;
+  }
+
+  // ---------------------------------------------------------------------
+  // Undo / redo / clear page
+  // ---------------------------------------------------------------------
+
+  function pushUndo(action) {
+    state.undoStack.push(action);
+    state.redoStack.length = 0;
+    if (action && action.page != null) markInkDirty(action.page);
+    syncDirtyUI();
+    syncHistoryUI();
+  }
+
+  function applyAction(action, direction) {
+    const page = getPage(action.page);
+    if (!page) return;
+    if (action.type === 'add') {
+      if (direction === 'undo') {
+        const idx = page.strokes.indexOf(action.stroke);
+        if (idx !== -1) page.strokes.splice(idx, 1);
+      } else if (!page.strokes.includes(action.stroke)) {
+        page.strokes.push(action.stroke);
+      }
+    } else if (action.type === 'erase') {
+      if (direction === 'undo') {
+        if (!page.strokes.includes(action.stroke)) {
+          const idx = Math.min(action.index, page.strokes.length);
+          page.strokes.splice(idx, 0, action.stroke);
+        }
+      } else {
+        const idx = page.strokes.indexOf(action.stroke);
+        if (idx !== -1) page.strokes.splice(idx, 1);
+      }
+    } else if (action.type === 'eraseMany') {
+      if (direction === 'undo') {
+        const items = action.removed.slice().sort((a, b) => a.index - b.index);
+        for (const item of items) {
+          if (!page.strokes.includes(item.stroke)) {
+            const idx = Math.min(item.index, page.strokes.length);
+            page.strokes.splice(idx, 0, item.stroke);
+          }
+        }
+      } else {
+        for (const item of action.removed) {
+          const idx = page.strokes.indexOf(item.stroke);
+          if (idx !== -1) page.strokes.splice(idx, 1);
+        }
+      }
+    } else if (action.type === 'clear') {
+      page.strokes = direction === 'undo' ? action.strokes.slice() : [];
+    }
+    markInkDirty(page);
+    requestRedraw(page);
+    scheduleThumbRefresh(page.num);
+  }
+
+  function undo() {
+    if (live || state.loading || state.exporting) return;
+    const action = state.undoStack.pop();
+    if (!action) return;
+    applyAction(action, 'undo');
+    state.redoStack.push(action);
+    syncDirtyUI();
+    syncHistoryUI();
+  }
+
+  function redo() {
+    if (live || state.loading || state.exporting) return;
+    const action = state.redoStack.pop();
+    if (!action) return;
+    applyAction(action, 'redo');
+    state.undoStack.push(action);
+    syncDirtyUI();
+    syncHistoryUI();
+  }
+
+  async function clearCurrentPage() {
+    if (live || state.loading || state.exporting) return false;
+    let page = getPage(state.currentPage);
+    if (!page || !page.strokes.length) return false;
+    const ok = await confirmDialog({
+      title: `Clear annotations on page ${page.num}?`,
+      message: `All ${page.strokes.length} annotation${page.strokes.length === 1 ? '' : 's'} on this page will be removed. You can still bring them back with Undo.`,
+      confirmLabel: 'Clear page',
+    });
+    if (!ok) return false;
+    if (live || state.loading || state.exporting) return false;
+    page = getPage(page.num);
+    if (!page || !page.strokes.length) return false;
+    pushUndo({ type: 'clear', page: page.num, strokes: page.strokes.slice() });
+    page.strokes = [];
+    redrawPageNow(page);
+    scheduleThumbRefresh(page.num);
+    syncHistoryUI();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Sidebar page thumbnails (lazy rendered, collapsible)
+  // ---------------------------------------------------------------------
+
+  function applySidebarState() {
+    document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+    btnSidebar.classList.toggle('is-active', !state.sidebarCollapsed);
+    btnSidebar.setAttribute('aria-pressed', state.sidebarCollapsed ? 'false' : 'true');
+    try {
+      localStorage.setItem(SIDEBAR_KEY, state.sidebarCollapsed ? '1' : '0');
+    } catch (_) {}
+  }
+
+  function setSidebarCollapsed(collapsed) {
+    state.sidebarCollapsed = !!collapsed;
+    applySidebarState();
+  }
+
+  function toggleSidebar() {
+    if (!state.pdfDoc) return;
+    setSidebarCollapsed(!state.sidebarCollapsed);
+  }
+
+  function setActiveThumb(num, reveal) {
+    let activeEl = null;
+    for (const [n, rec] of thumbEls) {
+      const on = n === num;
+      rec.btn.classList.toggle('is-active', on);
+      if (on) {
+        activeEl = rec.btn;
+        rec.btn.setAttribute('aria-current', 'page');
+      } else {
+        rec.btn.removeAttribute('aria-current');
+      }
+    }
+    if (activeEl && reveal) revealThumb(activeEl);
+  }
+
+  function revealThumb(el) {
+    const er = el.getBoundingClientRect();
+    const lr = thumbList.getBoundingClientRect();
+    if (!lr.height) return;
+    if (er.top < lr.top) thumbList.scrollTop -= lr.top - er.top + 10;
+    else if (er.bottom > lr.bottom) thumbList.scrollTop += er.bottom - lr.bottom + 10;
+  }
+
+  function releaseCanvas(canvas) {
+    if (!canvas) return;
+    try {
+      canvas.width = 0;
+      canvas.height = 0;
+    } catch (_) {}
+  }
+
+  function clearThumbBaseCache() {
+    for (const entry of thumbBaseCache.values()) {
+      if (entry && entry.canvas) releaseCanvas(entry.canvas);
+    }
+    thumbBaseCache.clear();
+  }
+
+  function drawInkOnThumb(ctx, page, w, h) {
+    if (!page.strokes.length) return;
+    const sx = w / page.pdfWidth;
+    const sy = h / page.pdfHeight;
+    for (const stroke of page.strokes) renderStroke(ctx, stroke, sx, sy);
+  }
+
+  function enqueueThumb(page, btn, canvas, gen) {
+    if (thumbQueue.some((t) => t.page === page && t.gen === gen)) return;
+    thumbQueue.push({ page, btn, canvas, gen });
+    pumpThumbQueue();
+  }
+
+  async function pumpThumbQueue() {
+    if (thumbPumpRunning) return;
+    thumbPumpRunning = true;
+    try {
+      while (thumbQueue.length) {
+        while (live) await new Promise((resolve) => setTimeout(resolve, 60));
+        const task = thumbQueue.shift();
+        if (task.gen !== thumbGeneration || !task.canvas.isConnected) continue;
+        // Avoid rendering the same PDF page on two canvases at once (pdf.js
+        // keeps per-page render state); wait for a main-canvas render to end.
+        let waited = 0;
+        while (task.gen === thumbGeneration && task.page.renderTask && waited < 4000) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          waited += 50;
+        }
+        if (task.gen !== thumbGeneration || !task.canvas.isConnected) continue;
+        await renderThumbTask(task);
+      }
+    } finally {
+      thumbPumpRunning = false;
+      if (thumbQueue.length) pumpThumbQueue();
+    }
+  }
+
+  async function renderBaseThumb(page, gen) {
+    const baseVp = page.pageProxy.getViewport({ scale: 1 });
+    const scale = THUMB_WIDTH / Math.max(1, baseVp.width);
+    const w = Math.max(1, Math.round(baseVp.width * scale));
+    const h = Math.max(1, Math.round(baseVp.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    const vp = page.pageProxy.getViewport({ scale });
+    // Avoid rendering the same PDF page on two canvases at once (pdf.js
+    // keeps per-page render state); wait for a main-canvas render to end.
+    let waited = 0;
+    while (page.renderTask && waited < 4000) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      waited += 40;
+    }
+    if (gen != null && gen !== thumbGeneration) {
+      releaseCanvas(canvas);
+      return null;
+    }
+    if (!page.pageProxy) {
+      releaseCanvas(canvas);
+      return null;
+    }
+    await page.pageProxy.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
+    return canvas;
+  }
+
+  async function renderThumbTask(task) {
+    const { page, btn, canvas, gen } = task;
+    if (!page.pageProxy || gen !== thumbGeneration) return;
+    try {
+      const baseVp = page.pageProxy.getViewport({ scale: 1 });
+      const scale = THUMB_WIDTH / Math.max(1, baseVp.width);
+      const w = Math.max(1, Math.round(baseVp.width * scale));
+      const h = Math.max(1, Math.round(baseVp.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      let entry = thumbBaseCache.get(page.num);
+      if (!entry || !entry.canvas || entry.w !== w || entry.h !== h) {
+        if (entry && entry.canvas) releaseCanvas(entry.canvas);
+        thumbBaseCache.delete(page.num);
+        const baseCanvas = await renderBaseThumb(page, gen);
+        if (!baseCanvas) return;
+        if (gen !== thumbGeneration) {
+          releaseCanvas(baseCanvas);
+          return;
+        }
+        entry = { canvas: baseCanvas, w, h };
+      } else {
+        // Touch for LRU ordering.
+        thumbBaseCache.delete(page.num);
+      }
+      thumbBaseCache.set(page.num, entry);
+      while (thumbBaseCache.size > THUMB_BASE_CACHE_MAX) {
+        const oldest = thumbBaseCache.keys().next().value;
+        const stale = thumbBaseCache.get(oldest);
+        thumbBaseCache.delete(oldest);
+        if (stale && stale.canvas) releaseCanvas(stale.canvas);
+      }
+      if (gen !== thumbGeneration || !canvas.isConnected) return;
+      // Cheap path: reuse the cached page raster, then draw only the ink.
+      ctx.drawImage(entry.canvas, 0, 0);
+      drawInkOnThumb(ctx, page, w, h);
+      btn.classList.add('is-ready');
+    } catch (err) {
+      if (!err || err.name !== 'RenderingCancelledException') {
+        console.warn(`Thumbnail render failed for page ${page.num}`, err);
+      }
+    }
+  }
+
+  function setupThumbnails(pages) {
+    thumbGeneration++;
+    if (thumbObserver) {
+      thumbObserver.disconnect();
+      thumbObserver = null;
+    }
+    for (const id of thumbRefreshTimers.values()) clearTimeout(id);
+    thumbRefreshTimers.clear();
+    thumbQueue = [];
+    for (const rec of thumbEls.values()) releaseCanvas(rec.canvas);
+    thumbEls.clear();
+    clearThumbBaseCache();
+    thumbList.innerHTML = '';
+    thumbList.scrollTop = 0;
+    sidebarCount.textContent = String(pages.length);
+    const gen = thumbGeneration;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (gen !== thumbGeneration) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const num = Number(entry.target.dataset.page);
+          const rec = thumbEls.get(num);
+          const page = getPage(num);
+          if (!rec || !page) continue;
+          observer.unobserve(entry.target);
+          enqueueThumb(page, rec.btn, rec.canvas, gen);
+        }
+      },
+      { root: thumbList, rootMargin: '500px 0px', threshold: 0 }
+    );
+    thumbObserver = observer;
+    const frag = document.createDocumentFragment();
+    for (const page of pages) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'thumb';
+      btn.dataset.page = String(page.num);
+      btn.title = `Go to page ${page.num}`;
+      btn.setAttribute('aria-label', `Go to page ${page.num}`);
+      const frame = document.createElement('span');
+      frame.className = 'thumb-frame';
+      const canvas = document.createElement('canvas');
+      canvas.className = 'thumb-canvas';
+      frame.appendChild(canvas);
+      const numEl = document.createElement('span');
+      numEl.className = 'thumb-num';
+      numEl.textContent = String(page.num);
+      btn.append(frame, numEl);
+      frag.appendChild(btn);
+      thumbEls.set(page.num, { btn, canvas });
+    }
+    thumbList.appendChild(frag);
+    for (const rec of thumbEls.values()) observer.observe(rec.btn);
+    setActiveThumb(state.currentPage || 1, false);
+  }
+
+  function teardownThumbnails() {
+    thumbGeneration++;
+    if (thumbObserver) {
+      thumbObserver.disconnect();
+      thumbObserver = null;
+    }
+    for (const id of thumbRefreshTimers.values()) clearTimeout(id);
+    thumbRefreshTimers.clear();
+    thumbQueue = [];
+    for (const rec of thumbEls.values()) releaseCanvas(rec.canvas);
+    thumbEls.clear();
+    clearThumbBaseCache();
+    thumbList.innerHTML = '';
+    sidebarCount.textContent = '';
+  }
+
+  function scheduleThumbRefresh(pageNum) {
+    if (!thumbEls.has(pageNum)) return;
+    clearTimeout(thumbRefreshTimers.get(pageNum));
+    thumbRefreshTimers.set(
+      pageNum,
+      setTimeout(() => {
+        thumbRefreshTimers.delete(pageNum);
+        const rec = thumbEls.get(pageNum);
+        const page = getPage(pageNum);
+        if (!rec || !page || !rec.btn.classList.contains('is-ready')) return;
+        enqueueThumb(page, rec.btn, rec.canvas, thumbGeneration);
+      }, 280)
+    );
+  }
+
+  function scrollToPageNumber(num) {
+    const page = getPage(num);
+    if (!page || !page.wrapper) return false;
+    const vr = viewer.getBoundingClientRect();
+    const r = page.wrapper.getBoundingClientRect();
+    if (isRotatedView()) {
+      // Pages run horizontally when rotated; centre the requested page in the
+      // area to the left of the right-hand tool rail.
+      const usableW = Math.max(1, viewer.clientWidth - PRESENT_RAIL_WIDTH);
+      viewer.scrollLeft += r.left + r.width / 2 - (vr.left + usableW / 2);
+      viewer.scrollTop += r.top + r.height / 2 - (vr.top + viewer.clientHeight / 2);
+    } else {
+      viewer.scrollTop += r.top - vr.top - 20;
+    }
+    updatePageIndicator();
+    activateVisiblePages();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Live drawing (pointer events: mouse, pen tablet, touch)
+  // ---------------------------------------------------------------------
+
+  function eventToPagePoint(page, e, pressure) {
+    const rect = page.overlay.getBoundingClientRect();
+    const rw = rect.width || 1;
+    const rh = rect.height || 1;
+    let fx;
+    let fy;
+    if (isRotatedView()) {
+      // The pages are rotated 90° clockwise by CSS, so the overlay's bounding
+      // box is swapped: local x runs down the screen, local y runs right→left.
+      fx = clamp((e.clientY - rect.top) / rh, 0, 1);
+      fy = clamp((rect.right - e.clientX) / rw, 0, 1);
+    } else {
+      fx = clamp((e.clientX - rect.left) / rw, 0, 1);
+      fy = clamp((e.clientY - rect.top) / rh, 0, 1);
+    }
+    const x = fx * page.pdfWidth;
+    const y = fy * page.pdfHeight;
+    const p = typeof pressure === 'number' ? pressure : eventPressure(e);
+    return { x: round2(x), y: round2(y), p: round3(p) };
+  }
+
+  function stabilizationFor(tool) {
+    if (!STABILIZATION_TOOLS.includes(tool)) return 0;
+    const v = Number(state.stabilization[tool]);
+    return isFinite(v) ? clamp(v, 0, 100) / 100 : 0;
+  }
+
+  // Pulls the pen position toward the raw pointer with an exponential lag
+  // filter (stabilisation) so jitter and fast, angular samples are smoothed
+  // out while drawing. `live.rawPoints` always keeps the untouched input for
+  // gesture recognition (scribble / hold-to-snap).
+  function pushLivePoint(page, e, fallbackType, preInfo) {
+    const l = live;
+    const stroke = l.stroke;
+    const info = preInfo || eventPressureInfo(e, fallbackType);
+    const raw = eventToPagePoint(page, e, info.p);
+    const prevRaw = l.rawLast;
+    const pts = stroke.points;
+    const minDist = (l.tool === 'highlighter' ? 0.8 : l.tool === 'shape' ? 0.75 : 0.35) / state.zoom;
+    if (prevRaw) {
+      const dx = (raw.x - prevRaw.x) * state.zoom;
+      const dy = (raw.y - prevRaw.y) * state.zoom;
+      if (dx * dx + dy * dy < minDist * minDist) {
+        if (info.real) l.realPressure = true;
+        return false;
+      }
+    }
+    if (l.tool === 'pen') {
+      if (info.real) {
+        l.realPressure = true;
+      } else if (!l.realPressure) {
+        // Synthetic pressure for mouse/touch: fast strokes get thinner.
+        const now = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : performance.now();
+        if (prevRaw && l.lastTime != null) {
+          const dt = Math.max(1, Math.min(90, now - l.lastTime));
+          const dPx = Math.hypot((raw.x - prevRaw.x) * state.zoom, (raw.y - prevRaw.y) * state.zoom);
+          const speed = dPx / dt;
+          const target = clamp(0.92 - speed * 0.36, 0.28, 0.9);
+          l.synthP = l.synthP == null ? target : l.synthP * 0.62 + target * 0.38;
+          raw.p = round3(l.synthP);
+        } else {
+          l.synthP = 0.62;
+          raw.p = 0.62;
+        }
+        l.lastTime = now;
+      }
+    } else if (info.real) {
+      l.realPressure = true;
+    }
+
+    l.rawPoints.push(raw);
+    l.rawLast = raw;
+
+    const stab = stabilizationFor(l.tool);
+    let out = raw;
+    if (stab > 0 && l.stabPos) {
+      // Less lag than before at the same stabilisation setting: the spline
+      // smoothing on commit already removes jitter, so the live filter only
+      // needs to take the edge off fast angular samples.
+      const k = 1 - 0.7 * stab;
+      const nx = l.stabPos.x + (raw.x - l.stabPos.x) * k;
+      const ny = l.stabPos.y + (raw.y - l.stabPos.y) * k;
+      const kp = Math.max(0.4, k);
+      l.stabP = l.stabP + (raw.p - l.stabP) * kp;
+      l.stabPos = { x: round2(nx), y: round2(ny) };
+      out = { x: l.stabPos.x, y: l.stabPos.y, p: round3(l.stabP) };
+    } else {
+      l.stabPos = { x: raw.x, y: raw.y };
+      l.stabP = raw.p;
+    }
+
+    const last = pts[pts.length - 1];
+    if (last && last.x === out.x && last.y === out.y) {
+      last.p = out.p;
+      return false;
+    }
+    pts.push(out);
+    return true;
+  }
+
+  // On pen-up, glide from the lagging stabilised position to the final raw
+  // pointer position along a short exponential tail so the stroke ends where
+  // the pen actually lifted.
+  function flushStabilization(l) {
+    if (!l || !l.stroke || !l.rawLast) return;
+    if (!(stabilizationFor(l.tool) > 0)) return;
+    const pts = l.stroke.points;
+    const target = l.rawLast;
+    let cx = l.stabPos ? l.stabPos.x : target.x;
+    let cy = l.stabPos ? l.stabPos.y : target.y;
+    let cp = l.stabP == null ? target.p : l.stabP;
+    for (let i = 0; i < 20; i++) {
+      const dx = target.x - cx;
+      const dy = target.y - cy;
+      if (Math.hypot(dx, dy) < 0.35) break;
+      cx += dx * 0.42;
+      cy += dy * 0.42;
+      cp += (target.p - cp) * 0.5;
+      pts.push({ x: round2(cx), y: round2(cy), p: round3(clamp(cp, 0.04, 1)) });
+    }
+    l.stabPos = { x: target.x, y: target.y };
+    l.stabP = target.p;
+  }
+
+  function createLiveLayer(page) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'live-layer';
+    canvas.width = page.overlay.width;
+    canvas.height = page.overlay.height;
+    canvas.style.width = page.overlay.style.width;
+    canvas.style.height = page.overlay.style.height;
+    page.wrapper.appendChild(canvas);
+    return canvas;
+  }
+
+  // A smoothed copy of the in-progress stroke used only for the live preview.
+  // The raw samples stay untouched on `live.stroke` until the pointer is
+  // released (gesture detection and the final commit work on those).
+  function livePreviewStroke(stroke) {
+    if (!stroke) return stroke;
+    if (!stroke.points || stroke.points.length < 3) {
+      // Always hand the renderer a separate preview object so an early frame
+      // can never populate the committed-stroke outline cache.
+      return Object.assign({}, stroke, { points: stroke.points || [], livePreview: true });
+    }
+    const smoothed = Geometry.smoothStrokePoints(stroke.points, {
+      spacing: SMOOTH_SPACING,
+      maxSub: 48,
+      maxPoints: 1400,
+    });
+    const preview = Object.assign({}, stroke, { points: smoothed, livePreview: true });
+    if (stroke.tool === 'pen') applyPenTaper(preview);
+    return preview;
+  }
+
+  function drawLiveStroke() {
+    if (!live || !live.liveCanvas) return;
+    const l = live;
+    if (!l.stroke && !l.snappedShape) return;
+    const canvas = l.liveCanvas;
+    const page = l.page;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const stroke = l.snappedShape || livePreviewStroke(l.stroke);
+    if (!stroke) return;
+    renderStroke(ctx, stroke, canvas.width / page.pdfWidth, canvas.height / page.pdfHeight);
+  }
+
+  function scheduleLiveRender() {
+    if (liveRaf) return;
+    liveRaf = requestAnimationFrame(() => {
+      liveRaf = 0;
+      drawLiveStroke();
+    });
+  }
+
+  // ---- Hold-to-snap indicator + timer ------------------------------------
+
+  function createHoldRing(page) {
+    const el = document.createElement('div');
+    el.className = 'hold-ring';
+    el.setAttribute('aria-hidden', 'true');
+    const circ = HOLD_RING_CIRC.toFixed(2);
+    el.innerHTML =
+      `<svg viewBox="0 0 30 30"><circle class="hold-ring-track" cx="15" cy="15" r="11.5"/>` +
+      `<circle class="hold-ring-progress" cx="15" cy="15" r="11.5" style="stroke-dasharray:${circ}px;stroke-dashoffset:${circ}px"/></svg>`;
+    page.wrapper.appendChild(el);
+    return el;
+  }
+
+  function positionHoldRing(l, pt) {
+    if (!l || !l.ringEl || !pt) return;
+    l.ringEl.style.left = `${(pt.x / l.page.pdfWidth) * 100}%`;
+    l.ringEl.style.top = `${(pt.y / l.page.pdfHeight) * 100}%`;
+  }
+
+  function stopHoldAnimation(l) {
+    if (!l) return;
+    if (l.holdAnim) {
+      try {
+        l.holdAnim.cancel();
+      } catch (_) {}
+      l.holdAnim = null;
+    }
+    if (l.ringEl) {
+      l.ringEl.classList.remove('is-visible');
+      const prog = l.ringEl.querySelector('.hold-ring-progress');
+      if (prog) prog.style.strokeDashoffset = `${HOLD_RING_CIRC.toFixed(2)}px`;
+    }
+  }
+
+  function clearHoldTimers(l) {
+    if (!l) return;
+    if (l.holdTimer) {
+      clearTimeout(l.holdTimer);
+      l.holdTimer = 0;
+    }
+    if (l.holdShowTimer) {
+      clearTimeout(l.holdShowTimer);
+      l.holdShowTimer = 0;
+    }
+    stopHoldAnimation(l);
+  }
+
+  // (Re)start the draw-and-hold countdown. While the nib stays inside a
+  // small jitter radius around the anchor, the active countdown and progress
+  // ring are left alone: a resting stylus that keeps reporting sub-pixel
+  // movement still snaps after HOLD_SNAP_MS instead of resetting forever.
+  // Moving beyond the radius restarts the countdown at the new position.
+  function armHold(l) {
+    if (!l || live !== l) return;
+    if (!GESTURE_TOOLS.includes(l.tool) || l.snappedShape || !l.ringEl) return;
+    const g = state.gestures[l.tool];
+    if (!g || !g.holdShape) return;
+    const raw = l.rawLast;
+    if (!raw) return;
+    if (l.holdAnchor && l.holdTimer) {
+      const dx = (raw.x - l.holdAnchor.x) * state.zoom;
+      const dy = (raw.y - l.holdAnchor.y) * state.zoom;
+      if (dx * dx + dy * dy <= HOLD_JITTER_PX * HOLD_JITTER_PX) return;
+    }
+    if (l.holdTimer) {
+      clearTimeout(l.holdTimer);
+      l.holdTimer = 0;
+    }
+    if (l.holdShowTimer) {
+      clearTimeout(l.holdShowTimer);
+      l.holdShowTimer = 0;
+    }
+    if (l.ringEl && l.ringEl.classList.contains('is-visible')) stopHoldAnimation(l);
+    l.holdAnchor = { x: raw.x, y: raw.y };
+    positionHoldRing(l, l.holdAnchor);
+    l.holdShowTimer = setTimeout(() => {
+      l.holdShowTimer = 0;
+      if (live !== l || l.snappedShape || !l.ringEl) return;
+      l.ringEl.classList.add('is-visible');
+      const prog = l.ringEl.querySelector('.hold-ring-progress');
+      if (prog && typeof prog.animate === 'function') {
+        const circ = `${HOLD_RING_CIRC.toFixed(2)}px`;
+        try {
+          l.holdAnim = prog.animate([{ strokeDashoffset: circ }, { strokeDashoffset: '0px' }], {
+            duration: Math.max(120, HOLD_SNAP_MS - HOLD_RING_DELAY),
+            fill: 'forwards',
+            easing: 'linear',
+          });
+        } catch (_) {
+          l.holdAnim = null;
+        }
+      }
+    }, HOLD_RING_DELAY);
+    l.holdTimer = setTimeout(() => {
+      l.holdTimer = 0;
+      tryHoldSnap(l);
+    }, HOLD_SNAP_MS);
+  }
+
+  function tryHoldSnap(l) {
+    if (!l || live !== l || l.snappedShape || !l.stroke) return;
+    if (!GESTURE_TOOLS.includes(l.tool)) return;
+    const g = state.gestures[l.tool];
+    if (!g || !g.holdShape) return;
+    const rawPts = l.rawPoints && l.rawPoints.length >= 3 ? l.rawPoints : l.stroke.points;
+    if (rawPts.length < 3) return;
+    const built = Geometry.recognizeShape(rawPts, 'auto', state.shapeFill);
+    if (!built) return;
+    l.snappedShape = {
+      tool: 'shape',
+      shape: built.shape,
+      color: l.stroke.color,
+      width: l.stroke.width,
+      opacity: 1,
+      fill: !!built.fill,
+      fillPaths: built.fillPaths || [],
+      linePaths: built.linePaths || [],
+      points: rawPts.map((p) => ({ x: p.x, y: p.y })),
+    };
+    l.snapAnchor = l.rawLast ? { x: l.rawLast.x, y: l.rawLast.y } : null;
+    l.holdAnchor = null;
+    clearHoldTimers(l);
+    scheduleLiveRender();
+    toast(`Snapped to ${SHAPE_NAMES[built.shape] || built.shape}`, 'info', 1500);
+  }
+
+  function cancelHoldSnap(l) {
+    if (!l || !l.snappedShape) return false;
+    l.snappedShape = null;
+    l.snapAnchor = null;
+    l.holdAnchor = null;
+    stopHoldAnimation(l);
+    return true;
+  }
+
+  function snapAnchorMoved(l, raw) {
+    if (!l.snapAnchor || !raw) return false;
+    const dx = (raw.x - l.snapAnchor.x) * state.zoom;
+    const dy = (raw.y - l.snapAnchor.y) * state.zoom;
+    return dx * dx + dy * dy > HOLD_CANCEL_PX * HOLD_CANCEL_PX;
+  }
+
+  function eraseAt(page, pt) {
+    if (!page.strokes.length) return;
+    const radius = state.sizes.eraser / 2 / state.zoom;
+    let removedAny = false;
+    for (let i = page.strokes.length - 1; i >= 0; i--) {
+      const s = page.strokes[i];
+      if (strokeHitTest(s, pt, radius)) {
+        page.strokes.splice(i, 1);
+        pushUndo({ type: 'erase', page: page.num, index: i, stroke: s });
+        requestRedraw(page);
+        removedAny = true;
+      }
+    }
+    if (removedAny) scheduleThumbRefresh(page.num);
+  }
+
+  // Try to interpret a freehand stroke as a "scribble to erase" gesture.
+  // Returns true when ink was erased (and the scribble itself discarded).
+  function tryScribbleErase(page, scribbleStroke) {
+    if (scribbleStroke.tool !== 'pen' && scribbleStroke.tool !== 'fineliner') return false;
+    const det = Geometry.detectScribble(scribbleStroke.points, state.zoom);
+    if (!det.scribble || !det.bbox) return false;
+    const pad = Math.max(3, Math.min(10, det.diag * 0.14));
+    const removed = [];
+    for (let i = page.strokes.length - 1; i >= 0; i--) {
+      const s = page.strokes[i];
+      if (Geometry.strokeIntersectsRect(s, det.bbox, pad)) removed.push({ index: i, stroke: s });
+    }
+    // `removed` was collected from the end of the list backwards, so splice in
+    // that same (descending) order — removing a stroke never shifts the index
+    // of one we still have to remove. Undo re-inserts in ascending order.
+    if (!removed.length) return false;
+    for (const r of removed) page.strokes.splice(r.index, 1);
+    pushUndo({ type: 'eraseMany', page: page.num, removed });
+    redrawPageNow(page);
+    scheduleThumbRefresh(page.num);
+    toast(`Scribble erased ${removed.length} stroke${removed.length === 1 ? '' : 's'}`, 'info', 1800);
+    return true;
+  }
+
+  function buildShapeStroke(l) {
+    const raw = l.stroke;
+    const points = raw.points.map((p) => ({ x: p.x, y: p.y }));
+    const built = Geometry.recognizeShape(points, l.shapeKind || 'auto', !!l.shapeFill);
+    if (!built) {
+      // Not recognisable (or too small): keep the freehand line.
+      return { tool: 'fineliner', color: raw.color, width: raw.width, opacity: 1, points: raw.points };
+    }
+    return {
+      tool: 'shape',
+      shape: built.shape,
+      color: raw.color,
+      width: raw.width,
+      opacity: 1,
+      fill: !!built.fill,
+      fillPaths: built.fillPaths || [],
+      linePaths: built.linePaths || [],
+      points: raw.points,
+    };
+  }
+
+  function onPointerDown(page, e) {
+    if (!state.pdfDoc || state.loading || state.exporting || live) return;
+    if (e.button !== 0) return;
+    // Allow drawing immediately even if the base PDF has not finished (or
+    // started) rasterising: set up the page's canvases synchronously and let
+    // the PDF layer catch up underneath the ink. Without this, a fast scroll
+    // on a long document followed by an immediate pen-down silently lost the
+    // stroke while the page sat in the render queue.
+    if (!page.overlay || page.renderZoom !== state.zoom) {
+      try {
+        setupCanvases(page, state.zoom);
+      } catch (err) {
+        console.warn(`Could not prepare page ${page.num} for drawing`, err);
+        requestRender(page);
+        return;
+      }
+      requestRender(page);
+    }
+    if (!page.overlay) return;
+    e.preventDefault();
+    viewer.focus({ preventScroll: true });
+    try {
+      page.overlay.setPointerCapture(e.pointerId);
+    } catch (_) {}
+
+    const tool = state.tool;
+    const info = eventPressureInfo(e);
+    const syntheticStart = tool === 'pen' && !info.real;
+    const firstP = syntheticStart ? 0.62 : info.p;
+    const first = eventToPagePoint(page, e, firstP);
+    const now = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : performance.now();
+    live = {
+      page,
+      pointerId: e.pointerId,
+      mode: tool === 'eraser' ? 'erase' : 'ink',
+      tool,
+      stroke: null,
+      liveCanvas: null,
+      ringEl: null,
+      holdTimer: 0,
+      holdShowTimer: 0,
+      holdAnim: null,
+      holdAnchor: null,
+      snappedShape: null,
+      snapAnchor: null,
+      rawLast: null,
+      rawPoints: [],
+      stabPos: null,
+      stabP: null,
+      realPressure: !!info.real,
+      synthP: syntheticStart ? 0.62 : null,
+      lastTime: now,
+      shapeKind: state.shapeKind,
+      shapeFill: state.shapeFill,
+    };
+    page.wrapper.classList.add('is-drawing');
+    syncHistoryUI();
+
+    if (tool === 'eraser') {
+      eraseAt(page, first);
+      return;
+    }
+
+    // The shape tool previews as a freehand fineliner line and is converted to
+    // a clean shape object when the stroke is committed.
+    const stroke = {
+      tool: tool === 'shape' ? 'fineliner' : tool,
+      color: activeColor(),
+      width: state.sizes[tool],
+      opacity: tool === 'highlighter' ? HIGHLIGHT_OPACITY : 1,
+      points: [first],
+    };
+    live.stroke = stroke;
+    live.rawPoints.push(first);
+    live.rawLast = first;
+    live.stabPos = { x: first.x, y: first.y };
+    live.stabP = first.p;
+    live.liveCanvas = createLiveLayer(page);
+    drawLiveStroke();
+    if (GESTURE_TOOLS.includes(tool)) {
+      live.ringEl = createHoldRing(page);
+      positionHoldRing(live, first);
+      armHold(live);
+    }
+  }
+
+  function onPointerMove(page, e) {
+    if (!live || live.page !== page || live.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const fallbackType = e.pointerType || '';
+    let events = [e];
+    if (typeof e.getCoalescedEvents === 'function') {
+      try {
+        const coalesced = e.getCoalescedEvents();
+        if (coalesced && coalesced.length) events = coalesced;
+      } catch (_) {}
+    }
+
+    if (live.mode === 'erase') {
+      for (const ev of events) {
+        const info = eventPressureInfo(ev, fallbackType);
+        eraseAt(page, eventToPagePoint(page, ev, info.p));
+      }
+      return;
+    }
+    if (!live.stroke || !page.overlay) return;
+
+    let changed = false;
+    let cancelledSnap = false;
+    for (const ev of events) {
+      const info = eventPressureInfo(ev, fallbackType);
+      if (live.snappedShape) {
+        // Moving the pen again after it snapped cancels the snap and resumes
+        // the freehand stroke, so the gesture never gets in the way.
+        const raw = eventToPagePoint(page, ev, info.p);
+        if (snapAnchorMoved(live, raw)) {
+          cancelHoldSnap(live);
+          cancelledSnap = true;
+        }
+      }
+      if (pushLivePoint(page, ev, fallbackType, info)) changed = true;
+    }
+    if (changed) {
+      if (!live.snappedShape) armHold(live);
+      scheduleLiveRender();
+    } else if (cancelledSnap) {
+      armHold(live);
+      scheduleLiveRender();
+    }
+  }
+
+  function onPointerUp(page, e) {
+    if (!live || live.page !== page || live.pointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && live.mode === 'ink' && live.stroke) {
+      pushLivePoint(page, e, e.pointerType || '');
+      flushStabilization(live);
+    }
+    finishLive(false);
+  }
+
+  function finishLive(cancelled) {
+    if (!live) return;
+    const l = live;
+    live = null;
+    clearHoldTimers(l);
+    if (liveRaf) {
+      cancelAnimationFrame(liveRaf);
+      liveRaf = 0;
+    }
+    const page = l.page;
+    if (page.wrapper) page.wrapper.classList.remove('is-drawing');
+    if (l.ringEl) {
+      l.ringEl.remove();
+      l.ringEl = null;
+    }
+    if (l.liveCanvas) {
+      l.liveCanvas.remove();
+      l.liveCanvas = null;
+    }
+    if (l.pointerId != null && page.overlay) {
+      try {
+        if (page.overlay.hasPointerCapture(l.pointerId)) page.overlay.releasePointerCapture(l.pointerId);
+      } catch (_) {}
+    }
+    if (l.mode === 'ink' && l.stroke) {
+      if (cancelled) {
+        redrawPageNow(page);
+      } else {
+        const snapped = !!l.snappedShape;
+        let finalStroke = l.snappedShape || l.stroke;
+        let handled = false;
+        if (!snapped && (l.tool === 'pen' || l.tool === 'fineliner')) {
+          const g = state.gestures[l.tool];
+          if (g && g.scribbleErase) {
+            const rawStroke = { tool: l.tool, color: l.stroke.color, width: l.stroke.width, points: l.rawPoints };
+            handled = tryScribbleErase(page, rawStroke);
+          }
+        }
+        if (!handled) {
+          if (l.tool === 'shape' && !snapped) {
+            finalStroke = buildShapeStroke(l);
+          }
+          if (
+            finalStroke.tool === 'pen' ||
+            finalStroke.tool === 'fineliner' ||
+            finalStroke.tool === 'highlighter'
+          ) {
+            // Commit a dense centripetal Catmull-Rom resample so the stored
+            // stroke (canvas, thumbnails and PDF export) is a smooth curve
+            // instead of the sparse raw pointer polyline.
+            const smoothed = Geometry.smoothStrokePoints(finalStroke.points, {
+              spacing: SMOOTH_SPACING,
+              maxSub: 64,
+              maxPoints: 1800,
+            });
+            if (smoothed.length) finalStroke.points = smoothed;
+            if (finalStroke.tool === 'pen') applyPenTaper(finalStroke);
+          }
+          page.strokes.push(finalStroke);
+          pushUndo({ type: 'add', page: page.num, stroke: finalStroke });
+          redrawPageNow(page);
+          scheduleThumbRefresh(page.num);
+        }
+      }
+    }
+    syncHistoryUI();
+    // Rendering/thumbnail queues pause while a stroke is in progress; resume
+    // them as soon as the pen lifts so drawing always has the main thread.
+    pumpRenderQueue();
+    pumpThumbQueue();
+  }
+
+  function attachPointerHandlers(page) {
+    const overlay = page.overlay;
+    overlay.addEventListener('pointerdown', (e) => onPointerDown(page, e));
+    overlay.addEventListener('pointermove', (e) => onPointerMove(page, e));
+    overlay.addEventListener('pointerup', (e) => onPointerUp(page, e));
+    overlay.addEventListener('pointercancel', (e) => onPointerUp(page, e));
+    overlay.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  // ---------------------------------------------------------------------
+  // Page rendering pipeline (lazy: only pages near the viewport)
+  // ---------------------------------------------------------------------
+
+  let io = null;
+  let viewerRO = null;
+
+  function computeDpr(zoom) {
+    // Choose the backing-store density from the effective pixels per PDF point.
+    // Zooming out no longer lowers the canvas resolution below 1.25 px/pt, which
+    // keeps strokes smooth and anti-aliased instead of turning geometric/sharp.
+    const base = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    const effective = clamp(zoom * base, MIN_EFFECTIVE_SCALE, MAX_EFFECTIVE_SCALE);
+    return effective / Math.max(0.05, zoom);
+  }
+
+  function requestRedraw(page) {
+    if (redrawRafs.has(page)) return;
+    const id = requestAnimationFrame(() => {
+      redrawRafs.delete(page);
+      redrawPageNow(page);
+    });
+    redrawRafs.set(page, id);
+  }
+
+  function redrawPageNow(page) {
+    if (!page.overlay) return;
+    const canvas = page.overlay;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!page.strokes.length) return;
+    const sx = canvas.width / page.pdfWidth;
+    const sy = canvas.height / page.pdfHeight;
+    for (const stroke of page.strokes) renderStroke(ctx, stroke, sx, sy);
+  }
+
+  function setupCanvases(page, zoom) {
+    releaseCanvases(page);
+    const dpr = computeDpr(zoom);
+    const viewport = page.pageProxy.getViewport({ scale: zoom * dpr });
+    const cssW = viewport.width / dpr;
+    const cssH = viewport.height / dpr;
+    const w = Math.max(1, Math.round(viewport.width));
+    const h = Math.max(1, Math.round(viewport.height));
+    const pdfCanvas = document.createElement('canvas');
+    pdfCanvas.className = 'pdf-layer';
+    const overlay = document.createElement('canvas');
+    overlay.className = 'ink-layer';
+    for (const c of [pdfCanvas, overlay]) {
+      c.width = w;
+      c.height = h;
+      c.style.width = `${cssW}px`;
+      c.style.height = `${cssH}px`;
+    }
+    page.wrapper.append(pdfCanvas, overlay);
+    page.pdfCanvas = pdfCanvas;
+    page.overlay = overlay;
+    page.renderViewport = viewport;
+    page.renderDpr = dpr;
+    page.renderZoom = zoom;
+    page.rendered = false;
+    page.wrapper.style.cursor = currentCursor();
+    attachPointerHandlers(page);
+  }
+
+  function releaseCanvases(page) {
+    cancelRenderTask(page);
+    if (page.pdfCanvas) {
+      page.pdfCanvas.remove();
+      releaseCanvas(page.pdfCanvas);
+      page.pdfCanvas = null;
+    }
+    if (page.overlay) {
+      page.overlay.remove();
+      releaseCanvas(page.overlay);
+      page.overlay = null;
+    }
+    page.rendered = false;
+    page.renderZoom = 0;
+    page.renderViewport = null;
+    if (page.wrapper) page.wrapper.classList.remove('is-rendered');
+  }
+
+  function cancelRenderTask(page) {
+    if (!page.renderTask) return;
+    const task = page.renderTask;
+    page.renderTask = null;
+    try {
+      task.cancel();
+    } catch (_) {}
+  }
+
+  function releasePage(page) {
+    if (renderQueue.length) renderQueue = renderQueue.filter((p) => p !== page);
+    page.renderScheduled = false;
+    cancelRenderTask(page);
+    releaseCanvases(page);
+  }
+
+  function requestRender(page) {
+    if (!state.pdfDoc || !page.pageProxy) return;
+    const zoom = state.zoom;
+    if (page.rendered && page.renderZoom === zoom) return;
+    if (page.renderScheduled && page.scheduledZoom === zoom) return;
+    page.renderScheduled = true;
+    page.scheduledZoom = zoom;
+    if (!renderQueue.includes(page)) renderQueue.push(page);
+    pumpRenderQueue();
+  }
+
+  function pumpRenderQueue() {
+    if (renderPumpRunning) return;
+    renderPumpRunning = true;
+    (async () => {
+      try {
+        while (renderQueue.length) {
+          // Keep PDF rasterisation off the main thread while the user is
+          // actively drawing; continue as soon as the pen lifts.
+          while (live) await new Promise((resolve) => setTimeout(resolve, 60));
+          const page = renderQueue.shift();
+          if (!page) continue;
+          await renderPageNow(page);
+        }
+      } catch (err) {
+        console.warn('Render queue error', err);
+      } finally {
+        renderPumpRunning = false;
+        if (renderQueue.length) pumpRenderQueue();
+      }
+    })();
+  }
+
+  async function renderPageNow(page) {
+    page.renderScheduled = false;
+    const zoom = state.zoom;
+    if (!state.pdfDoc || !state.pages.includes(page) || !page.visible) return;
+    if (page.rendered && page.renderZoom === zoom) return;
+    if (page.renderZoom !== zoom || !page.overlay) {
+      setupCanvases(page, zoom);
+    }
+    const canvas = page.pdfCanvas;
+    const ctx = canvas.getContext('2d');
+    const viewport = page.renderViewport;
+    let task;
+    try {
+      ctx.save();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+      task = page.pageProxy.render({ canvasContext: ctx, viewport, background: '#ffffff' });
+    } catch (err) {
+      console.warn(`Failed to start rendering page ${page.num}`, err);
+      return;
+    }
+    page.renderTask = task;
+    try {
+      await task.promise;
+    } catch (err) {
+      if (!err || err.name !== 'RenderingCancelledException') {
+        console.warn(`Failed to render page ${page.num}`, err);
+      }
+      return;
+    } finally {
+      if (page.renderTask === task) page.renderTask = null;
+    }
+    if (state.zoom !== zoom || page.renderZoom !== zoom || !page.overlay || !page.visible) return;
+    page.rendered = true;
+    page.wrapper.classList.add('is-rendered');
+    redrawPageNow(page);
+  }
+
+  function isPageInView(page, margin = PRELOAD_MARGIN) {
+    if (!page.wrapper) return false;
+    const r = page.wrapper.getBoundingClientRect();
+    const vr = viewer.getBoundingClientRect();
+    if (isRotatedView()) {
+      return r.right >= vr.left - margin && r.left <= vr.right + margin;
+    }
+    return r.bottom >= vr.top - margin && r.top <= vr.bottom + margin;
+  }
+
+  function activateVisiblePages() {
+    if (!state.pdfDoc) return;
+    for (const page of state.pages) {
+      const visible = isPageInView(page);
+      page.visible = visible;
+      if (visible) requestRender(page);
+      else if (!live || live.page !== page) releasePage(page);
+    }
+  }
+
+  function setupObservers() {
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    if (viewerRO) {
+      viewerRO.disconnect();
+      viewerRO = null;
+    }
+    const rotated = isRotatedView();
+    // In the rotated view pages sit side by side, so lazy loading preloads
+    // horizontally; the normal view preloads vertically.
+    const rootMargin = rotated
+      ? `0px ${PRELOAD_MARGIN}px 0px ${PRELOAD_MARGIN}px`
+      : `${PRELOAD_MARGIN}px 0px ${PRELOAD_MARGIN}px 0px`;
+    io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const page = pageByWrapper.get(entry.target);
+          if (!page) continue;
+          if (entry.isIntersecting) {
+            page.visible = true;
+            requestRender(page);
+          } else {
+            page.visible = false;
+            if (!live || live.page !== page) releasePage(page);
+          }
+        }
+      },
+      { root: viewer, rootMargin, threshold: 0 }
+    );
+    if (state.pages.length) {
+      for (const page of state.pages) if (page.wrapper) io.observe(page.wrapper);
+    }
+
+    viewerRO = new ResizeObserver(() => {
+      clearTimeout(viewerResizeTimer);
+      viewerResizeTimer = setTimeout(() => {
+        if (!state.pdfDoc || state.loading) return;
+        if (isRotatedView()) updateRotatedLayout();
+        if (state.fitMode) {
+          const z = computeFitZoom(state.fitKind);
+          // Re-fit whenever scrollbars appear/disappear and change the usable
+          // area by even a small amount; a coarse threshold leaves the rotated
+          // sheet a few pixels too tall and both scrollbars stuck on.
+          if (Math.abs(z - state.zoom) > 0.002) setZoom(z, { fit: true });
+        }
+      }, 150);
+    });
+    viewerRO.observe(viewer);
+  }
+
+  // ---------------------------------------------------------------------
+  // Layout, zoom, scroll position
+  // ---------------------------------------------------------------------
+
+  function computeFitZoom(kind) {
+    if (!state.pages.length) return 1;
+    let maxWidth = 0;
+    let maxHeight = 0;
+    for (const page of state.pages) {
+      maxWidth = Math.max(maxWidth, page.pdfWidth);
+      maxHeight = Math.max(maxHeight, page.pdfHeight);
+    }
+    if (isRotatedView()) {
+      // The page is rotated 90°, so its visual dimensions are swapped. Fit the
+      // whole rotated sheet inside the space left of the right-hand tool rail.
+      // Measure the viewer's border box (not clientWidth/clientHeight) so the
+      // result does not flicker with which scrollbars happen to be showing;
+      // always reserve one horizontal scrollbar height for the filmstrip.
+      const vr = viewer.getBoundingClientRect();
+      const boxW = vr.width || viewer.clientWidth || 1200;
+      const boxH = vr.height || viewer.clientHeight || 800;
+      const availW = Math.max(240, boxW - PRESENT_RAIL_WIDTH - ROTATED_PAGES_PADDING * 2);
+      const availH = Math.max(240, boxH - VIEWER_SCROLLBAR - ROTATED_PAGES_PADDING * 2);
+      return clamp(Math.min(availW / Math.max(1, maxHeight), availH / Math.max(1, maxWidth)), MIN_ZOOM, 4);
+    }
+    // Normal view: Fit Width fills the available width (the classic ⌘0
+    // behaviour). Fit Page additionally fits the whole sheet's height, so a
+    // complete page is visible at once without vertical scrolling.
+    const fitKind = kind === 'page' || kind === 'width' ? kind : state.fitKind;
+    const padX = state.fullscreenView ? 24 : PAGE_PADDING_X * 2;
+    const availableW = Math.max(240, (viewer.clientWidth || 1200) - padX);
+    const widthZoom = availableW / Math.max(1, maxWidth);
+    if (fitKind !== 'page') return clamp(widthZoom, MIN_ZOOM, 4);
+    // #pages has 30px top padding (12px in fullscreen view); leave a small
+    // breathing margin below the sheet so the whole first page is on screen.
+    const padY = state.fullscreenView ? 24 : 46;
+    const availableH = Math.max(240, (viewer.clientHeight || 800) - padY);
+    return clamp(Math.min(widthZoom, availableH / Math.max(1, maxHeight)), MIN_ZOOM, 4);
+  }
+
+  function applyPageSize(page) {
+    page.wrapper.style.width = `${page.pdfWidth * state.zoom}px`;
+    page.wrapper.style.height = `${page.pdfHeight * state.zoom}px`;
+  }
+
+  // ---------------------------------------------------------------------
+  // View modes: rotate & focus (presentation) + fullscreen view
+  // ---------------------------------------------------------------------
+
+  function isRotatedView() {
+    return !!(state.presentation && state.rotate);
+  }
+
+  // Rotated pages are laid out as a horizontal filmstrip running right-to-left:
+  // page 1 is the rightmost sheet and later pages sit to its left, matching
+  // the reading direction after the page is turned 90° clockwise. Each wrapper
+  // keeps its unrotated box (W x H = pdfWidth*zoom x pdfHeight*zoom) and is
+  // rotated 90° clockwise with transform-origin: top left, so its visual box
+  // is H x W. Positioning is pure inline transform math; getBoundingClientRect()
+  // returns the visual (rotated) box, which eventToPagePoint() maps back to PDF
+  // space.
+  function updateRotatedLayout() {
+    const rotated = isRotatedView();
+    pagesEl.classList.toggle('is-rotated', rotated);
+    if (!rotated) {
+      pagesEl.style.width = '';
+      pagesEl.style.height = '';
+      pagesEl.style.minWidth = '';
+      for (const page of state.pages) {
+        if (page.wrapper) page.wrapper.style.transform = '';
+      }
+      return;
+    }
+    const zoom = state.zoom;
+    const gap = ROTATED_PAGES_PADDING;
+    const pad = ROTATED_PAGES_PADDING;
+    const dims = [];
+    let naturalW = 0;
+    let maxVisualH = 0;
+    for (const page of state.pages) {
+      const w = page.pdfWidth * zoom;
+      const h = page.pdfHeight * zoom;
+      dims.push({ page, w, h });
+      naturalW += h;
+      if (w > maxVisualH) maxVisualH = w;
+    }
+    const naturalTotal = naturalW + gap * Math.max(0, state.pages.length - 1);
+    // Use the viewer's border box as the stable filmstrip viewport: scrollbars
+    // come and go as pages are added/zoomed, and leaning on clientWidth would
+    // feed their thickness back into the layout. Reserve the horizontal
+    // scrollbar explicitly whenever the strip is wider than the viewer.
+    const vr = viewer.getBoundingClientRect();
+    const vw = Math.max(1, vr.width || viewer.clientWidth || 0);
+    const boxH = Math.max(1, vr.height || viewer.clientHeight || 0);
+    // The rotated tool rail is docked along the right edge, so centre the
+    // filmstrip in the space to its left and keep the sheets clear of it.
+    const railW = PRESENT_RAIL_WIDTH;
+    const usableW = Math.max(1, vw - railW);
+    const startX = Math.max(pad, (usableW - naturalTotal) / 2);
+    // Reserve the rail on the right and centre the rightmost sheet (page 1)
+    // in the usable area when scrolled all the way to the right-hand end. For
+    // a single sheet this makes contentW === vw, so there is no dead scroll
+    // range beside the rail.
+    const page1VisualW = dims.length ? dims[0].h : 0;
+    const rightInset = Math.max(pad, (usableW - page1VisualW) / 2);
+    const rawContentW = startX + naturalTotal + rightInset + railW;
+    const hScroll = rawContentW > vw + 0.05;
+    const contentW = hScroll ? rawContentW : vw;
+    const vh = Math.max(1, boxH - (hScroll ? VIEWER_SCROLLBAR : 0));
+    const topPad = Math.max(pad, (vh - maxVisualH) / 2);
+    let x = startX;
+    // Fill the strip from the leftmost slot backwards so the first page ends
+    // up on the right and each following page sits to the left of the previous.
+    for (let i = dims.length - 1; i >= 0; i--) {
+      const { page, w, h } = dims[i];
+      const visualW = h;
+      if (page.wrapper) {
+        // With origin top-left, rotate(90deg) maps local (lx, ly) to
+        // (-ly, lx); the translate shifts that box to [x, x+h] x [topPad, topPad+w].
+        page.wrapper.style.transform = `translate(${(x + visualW).toFixed(2)}px, ${topPad.toFixed(2)}px) rotate(90deg)`;
+      }
+      x += visualW + gap;
+    }
+    const contentH = Math.max(vh, topPad + maxVisualH + pad);
+    pagesEl.style.width = `${contentW.toFixed(2)}px`;
+    pagesEl.style.height = `${contentH.toFixed(2)}px`;
+    pagesEl.style.minWidth = '0px';
+    layoutFloatBar();
+  }
+
+  // Dock the floating bar along the right edge, rotated 90° clockwise so its
+  // buttons and labels face the same way as the rotated page text. Laying the
+  // bar out horizontally first and rotating it keeps all controls in one
+  // compact vertical rail; it shrinks only if the window is too short for it.
+  function layoutFloatBar() {
+    if (!floatBar || floatBar.hidden) return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!vw || !vh) return;
+    const bw = floatBar.offsetWidth || 1;
+    const bh = floatBar.offsetHeight || 1;
+    const margin = 10;
+    const scale = Math.min(1, Math.max(0.4, (vh - margin * 2) / bw));
+    const railHeight = bw * scale;
+    const top = (vh - railHeight) / 2;
+    const rightEdge = vw - margin;
+    floatBar.style.transform = `translate(${rightEdge.toFixed(2)}px, ${top.toFixed(2)}px) rotate(90deg) scale(${scale.toFixed(4)})`;
+  }
+
+  function syncViewModeUI() {
+    const present = !!state.presentation;
+    const fsView = !!state.fullscreenView;
+    if (!present && floatMenuTool) floatMenuTool = null;
+    document.body.classList.toggle('present-mode', present);
+    document.body.classList.toggle('fullscreen-view', fsView);
+    document.body.classList.toggle('rotate-90', present && state.rotate === 90);
+    if (floatBar) floatBar.hidden = !present;
+    if (present) syncFloatToolMenuUI();
+    if (floatBar && present) layoutFloatBar();
+    if (btnExitFullscreen) btnExitFullscreen.hidden = !fsView;
+    if (btnPresent) {
+      btnPresent.classList.toggle('is-active', present);
+      btnPresent.setAttribute('aria-pressed', present ? 'true' : 'false');
+    }
+    if (btnFullscreen) {
+      btnFullscreen.classList.toggle('is-active', fsView);
+      btnFullscreen.setAttribute('aria-pressed', fsView ? 'true' : 'false');
+    }
+  }
+
+  async function requestAppFullscreen(flag) {
+    if (!window.api || typeof window.api.setFullscreen !== 'function') return { fullscreen: false };
+    try {
+      const res = await window.api.setFullscreen(!!flag);
+      return res || { fullscreen: !!flag };
+    } catch (_) {
+      return { fullscreen: false };
+    }
+  }
+
+  // Re-fits the document for the current view mode, rebuilding page canvases
+  // and observers for the new scroll axis (vertical vs horizontal). The page
+  // being read is kept so entering or leaving Rotate & Focus never drops the
+  // reader back at page 1.
+  function relayoutForViewMode(keepPageNum) {
+    if (!state.pdfDoc || !state.pages.length) return;
+    if (live) finishLive(true);
+    clearTimeout(viewerResizeTimer);
+    viewerResizeTimer = 0;
+    state.fitMode = true;
+    state.zoom = computeFitZoom(state.fitKind);
+    for (const page of state.pages) {
+      releasePage(page);
+      applyPageSize(page);
+    }
+    updateRotatedLayout();
+    setupObservers();
+    viewer.scrollTop = 0;
+    viewer.scrollLeft = 0;
+    // Page 1 is the rightmost sheet of the rotated filmstrip, so start at the
+    // right-hand end of the scroll range and scroll left for later pages.
+    if (isRotatedView()) viewer.scrollLeft = Math.max(0, viewer.scrollWidth - viewer.clientWidth);
+    applyCursor();
+    syncZoomUI();
+    syncHistoryUI();
+    activateVisiblePages();
+    updatePageIndicator();
+    const keep = clamp(Math.round(Number(keepPageNum) || 1), 1, state.pages.length);
+    if (keep > 1) {
+      scrollToPageNumber(keep);
+    } else {
+      state.currentPage = 1;
+      updatePageIndicator();
+    }
+  }
+
+  async function enterPresentation() {
+    if (!state.pdfDoc || state.loading || state.exporting) return false;
+    if (state.presentation) return true;
+    const keepPage = state.currentPage || 1;
+    const wasFullscreenView = state.fullscreenView;
+    state.fullscreenView = false;
+    state.presentation = true;
+    state.rotate = 90;
+    floatMenuTool = null;
+    preparePresentationPalette();
+    syncViewModeUI();
+    relayoutForViewMode(keepPage);
+    if (!wasFullscreenView) await requestAppFullscreen(true);
+    fullscreenRequestedByApp = true;
+    return true;
+  }
+
+  async function exitPresentation() {
+    if (!state.presentation) return;
+    const keepPage = state.currentPage || 1;
+    state.presentation = false;
+    state.rotate = 0;
+    floatMenuTool = null;
+    syncViewModeUI();
+    relayoutForViewMode(keepPage);
+    if (!state.fullscreenView) {
+      fullscreenRequestedByApp = false;
+      await requestAppFullscreen(false);
+    }
+  }
+
+  async function enterFullscreenView() {
+    if (!state.pdfDoc || state.loading || state.exporting) return false;
+    if (state.fullscreenView) return true;
+    const keepPage = state.currentPage || 1;
+    const wasPresentation = state.presentation;
+    if (wasPresentation) {
+      state.presentation = false;
+      state.rotate = 0;
+    }
+    state.fullscreenView = true;
+    floatMenuTool = null;
+    syncViewModeUI();
+    relayoutForViewMode(keepPage);
+    if (!wasPresentation) await requestAppFullscreen(true);
+    fullscreenRequestedByApp = true;
+    return true;
+  }
+
+  async function exitFullscreenView() {
+    if (!state.fullscreenView) return;
+    const keepPage = state.currentPage || 1;
+    state.fullscreenView = false;
+    syncViewModeUI();
+    relayoutForViewMode(keepPage);
+    if (!state.presentation) {
+      fullscreenRequestedByApp = false;
+      await requestAppFullscreen(false);
+    }
+  }
+
+  function togglePresentation() {
+    if (state.presentation) return exitPresentation();
+    return enterPresentation();
+  }
+
+  function toggleFullscreenView() {
+    if (state.fullscreenView) return exitFullscreenView();
+    return enterFullscreenView();
+  }
+
+  // Synchronous reset used by cleanupDocument(): drops both modes and returns
+  // the OS window to its normal size without waiting on animations.
+  function resetViewModesForCleanup() {
+    const wasFs = state.presentation || state.fullscreenView;
+    state.presentation = false;
+    state.rotate = 0;
+    state.fullscreenView = false;
+    floatMenuTool = null;
+    document.body.classList.remove('present-mode', 'fullscreen-view', 'rotate-90');
+    if (floatBar) floatBar.hidden = true;
+    if (btnExitFullscreen) btnExitFullscreen.hidden = true;
+    pagesEl.classList.remove('is-rotated');
+    pagesEl.style.width = '';
+    pagesEl.style.height = '';
+    pagesEl.style.minWidth = '';
+    for (const page of state.pages) {
+      if (page.wrapper) page.wrapper.style.transform = '';
+    }
+    syncViewModeUI();
+    if (wasFs) {
+      fullscreenRequestedByApp = false;
+      requestAppFullscreen(false);
+    }
+  }
+
+  // Notebook scroll-and-hold: sustained scrolling past the end of the last
+  // page appends a new sheet of the same paper type.
+  function isViewerAtBottom() {
+    return viewer.scrollHeight - (viewer.scrollTop + viewer.clientHeight) <= 2;
+  }
+
+  function cancelNotebookHold() {
+    if (notebookHoldTimer) {
+      clearTimeout(notebookHoldTimer);
+      notebookHoldTimer = 0;
+    }
+    notebookHoldStart = 0;
+    notebookHoldLastDown = 0;
+  }
+
+  function canHoldAppendPage() {
+    return !!(
+      state.isNotebook &&
+      state.item &&
+      state.pdfDoc &&
+      !state.loading &&
+      !state.exporting &&
+      !state.notebookModalOpen &&
+      !state.presentation &&
+      !notebookAppending &&
+      Date.now() >= notebookHoldCooldownUntil
+    );
+  }
+
+  function fireNotebookHold() {
+    notebookHoldTimer = 0;
+    const now = performance.now();
+    const stillScrolling = notebookHoldLastDown && now - notebookHoldLastDown <= NOTEBOOK_HOLD_ACTIVE_MS + 220;
+    notebookHoldStart = 0;
+    notebookHoldLastDown = 0;
+    if (!canHoldAppendPage() || !stillScrolling || !isViewerAtBottom()) return;
+    notebookHoldCooldownUntil = Date.now() + 1500;
+    addNotebookPage();
+  }
+
+  function onViewerWheel(e) {
+    if (e.ctrlKey || e.metaKey) return;
+    if (!canHoldAppendPage()) {
+      cancelNotebookHold();
+      return;
+    }
+    if (e.deltaY <= 0 || !isViewerAtBottom()) {
+      cancelNotebookHold();
+      return;
+    }
+    const now = performance.now();
+    const active = notebookHoldStart && now - notebookHoldLastDown <= NOTEBOOK_HOLD_ACTIVE_MS;
+    if (!active) {
+      // First scroll past the end (or the previous gesture went quiet): start
+      // a fresh hold window. Continued wheel events keep the same window alive
+      // so it fires while the user is still scrolling, not after they stop.
+      notebookHoldStart = now;
+      if (notebookHoldTimer) clearTimeout(notebookHoldTimer);
+      notebookHoldTimer = setTimeout(fireNotebookHold, NOTEBOOK_HOLD_MS);
+    }
+    notebookHoldLastDown = now;
+  }
+
+  function captureAnchor() {
+    if (!state.pages.length) return null;
+    const vr = viewer.getBoundingClientRect();
+    const pr = pagesEl.getBoundingClientRect();
+    const centerY = vr.top + viewer.clientHeight / 2;
+    const centerX = vr.left + viewer.clientWidth / 2;
+    const xFraction = pr.width > 0 ? (centerX - pr.left) / pr.width : 0.5;
+    for (const page of state.pages) {
+      const r = page.wrapper.getBoundingClientRect();
+      if (r.bottom >= centerY && r.height > 0) {
+        return {
+          pageNum: page.num,
+          yFraction: clamp((centerY - r.top) / r.height, 0, 1),
+          viewportOffsetY: centerY - vr.top,
+          xFraction,
+        };
+      }
+    }
+    return null;
+  }
+
+  function restoreAnchor(anchor) {
+    if (!anchor) return;
+    const page = getPage(anchor.pageNum);
+    if (!page) return;
+    const vr = viewer.getBoundingClientRect();
+    const r = page.wrapper.getBoundingClientRect();
+    const currentCenterY = r.top + anchor.yFraction * r.height;
+    const desiredCenterY = vr.top + anchor.viewportOffsetY;
+    viewer.scrollTop += currentCenterY - desiredCenterY;
+    const pr = pagesEl.getBoundingClientRect();
+    const centerX = vr.left + viewer.clientWidth / 2;
+    const desiredCenterX = pr.left + anchor.xFraction * pr.width;
+    viewer.scrollLeft += desiredCenterX - centerX;
+  }
+
+  function captureRotatedAnchor() {
+    if (!state.pages.length) return null;
+    const vr = viewer.getBoundingClientRect();
+    const cx = vr.left + Math.max(1, viewer.clientWidth - PRESENT_RAIL_WIDTH) / 2;
+    const cy = vr.top + viewer.clientHeight / 2;
+    const page = getPage(state.currentPage) || state.pages[0];
+    if (!page || !page.wrapper) return null;
+    const r = page.wrapper.getBoundingClientRect();
+    return {
+      pageNum: page.num,
+      fracX: r.width > 0 ? clamp((cx - r.left) / r.width, 0, 1) : 0.5,
+      fracY: r.height > 0 ? clamp((cy - r.top) / r.height, 0, 1) : 0.5,
+      offsetX: cx - vr.left,
+      offsetY: cy - vr.top,
+    };
+  }
+
+  function restoreRotatedAnchor(anchor) {
+    if (!anchor) return;
+    const page = getPage(anchor.pageNum);
+    if (!page || !page.wrapper) return;
+    const vr = viewer.getBoundingClientRect();
+    const r = page.wrapper.getBoundingClientRect();
+    const targetX = r.left + anchor.fracX * r.width;
+    const targetY = r.top + anchor.fracY * r.height;
+    viewer.scrollLeft += targetX - (vr.left + anchor.offsetX);
+    viewer.scrollTop += targetY - (vr.top + anchor.offsetY);
+  }
+
+  function setZoom(newZoom, { fit = false, fitKind = null } = {}) {
+    if (!state.pdfDoc || !state.pages.length || state.loading) return;
+    const z = clamp(Number(newZoom) || state.zoom, MIN_ZOOM, MAX_ZOOM);
+    const rotated = isRotatedView();
+    const wantKind = fit && (fitKind === 'page' || fitKind === 'width') ? fitKind : null;
+    if (Math.abs(z - state.zoom) < 0.002) {
+      if (fit) {
+        state.fitMode = true;
+        if (wantKind) state.fitKind = wantKind;
+        syncZoomUI();
+      }
+      if (rotated) updateRotatedLayout();
+      return;
+    }
+    if (live) finishLive(true);
+    const anchor = rotated ? captureRotatedAnchor() : captureAnchor();
+    state.fitMode = fit;
+    if (wantKind) state.fitKind = wantKind;
+    state.zoom = z;
+    for (const page of state.pages) {
+      releasePage(page);
+      applyPageSize(page);
+    }
+    if (rotated) {
+      updateRotatedLayout();
+      restoreRotatedAnchor(anchor);
+    } else {
+      restoreAnchor(anchor);
+    }
+    applyCursor();
+    syncZoomUI();
+    syncHistoryUI();
+    activateVisiblePages();
+    updatePageIndicator();
+  }
+
+  function zoomBy(factor) {
+    if (!state.pdfDoc || state.loading || state.exporting) return;
+    setZoom(state.zoom * factor, { fit: false });
+  }
+
+  function fitWidth() {
+    if (!state.pdfDoc || state.loading || state.exporting) return;
+    state.fitKind = 'width';
+    const z = computeFitZoom('width');
+    state.fitMode = true;
+    setZoom(z, { fit: true, fitKind: 'width' });
+    syncZoomUI();
+  }
+
+  function fitPage() {
+    if (!state.pdfDoc || state.loading || state.exporting) return;
+    state.fitKind = 'page';
+    const z = computeFitZoom('page');
+    state.fitMode = true;
+    setZoom(z, { fit: true, fitKind: 'page' });
+    // The whole point of Fit Page is seeing one complete sheet. setZoom keeps
+    // the point under the viewport centre anchored there, which can leave the
+    // sheet's top cut off after the shrink, so align the current page's top
+    // edge with the top of the viewport — computeFitZoom('page') reserves
+    // enough breathing room for the whole fitted height below it. In the
+    // rotated filmstrip the page is centred in the space left of the rail.
+    const page = getPage(state.currentPage || 1);
+    if (page && page.wrapper) {
+      const vr = viewer.getBoundingClientRect();
+      const r = page.wrapper.getBoundingClientRect();
+      if (isRotatedView()) {
+        const usableW = Math.max(1, viewer.clientWidth - PRESENT_RAIL_WIDTH);
+        viewer.scrollLeft += r.left + r.width / 2 - (vr.left + usableW / 2);
+        viewer.scrollTop += r.top + r.height / 2 - (vr.top + viewer.clientHeight / 2);
+      } else {
+        viewer.scrollTop += r.top - vr.top;
+      }
+      updatePageIndicator();
+      activateVisiblePages();
+    }
+    syncZoomUI();
+  }
+
+  // ---------------------------------------------------------------------
+  // Tool / colour / size selection
+  // ---------------------------------------------------------------------
+
+  function setTool(tool) {
+    if (!TOOL_CONFIG[tool] || !state.pdfDoc) return;
+    if (state.tool === tool) return;
+    state.tool = tool;
+    closeFloatToolMenu();
+    if (tool !== 'eraser') {
+      state.lastInkTool = tool;
+      // In Rotate & Focus the floating bar's selected colour slot drives the
+      // ink colour for every tool, so switching tools keeps bar and ink in sync.
+      if (state.presentation && state.colors[tool] != null) {
+        state.colors[tool] = normalizeHex(floatPalette.colors[floatPalette.slot]);
+      }
+    }
+    syncToolUI();
+    syncColorUI();
+    syncSizeUI();
+    syncSettingsUI();
+    applyCursor();
+    syncHistoryUI();
+    updateStatusHint();
+  }
+
+  function setShapeKind(kind) {
+    if (!SHAPE_KINDS.includes(kind)) return;
+    state.shapeKind = kind;
+    syncShapeUI();
+  }
+
+  function setShapeFill(fill) {
+    state.shapeFill = !!fill;
+    syncShapeUI();
+  }
+
+  function setColor(color) {
+    if (!state.pdfDoc) return;
+    const c = normalizeHex(color);
+    const inkTool = activeInkTool();
+    state.colors[inkTool] = c;
+    if (state.tool === 'eraser') {
+      state.tool = inkTool;
+      syncToolUI();
+      updateStatusHint();
+    }
+    syncColorUI();
+    syncSizeUI();
+    applyCursor();
+    syncHistoryUI();
+  }
+
+  function setToolSize(value, toolName) {
+    const tool = toolName && TOOL_CONFIG[toolName] ? toolName : state.tool;
+    const cfg = TOOL_CONFIG[tool];
+    const size = clamp(Number(value) || cfg.min, cfg.min, cfg.max);
+    state.sizes[tool] = Number(size.toFixed(2));
+    saveToolSettings();
+    syncSizeUI();
+    syncSettingsUI();
+    applyCursor();
+  }
+
+  function adjustSize(direction) {
+    if (!state.pdfDoc) return;
+    const tool = state.tool;
+    const cfg = TOOL_CONFIG[tool];
+    setToolSize(state.sizes[tool] + cfg.step * direction);
+  }
+
+  // ---------------------------------------------------------------------
+  // Export: draw annotations as real vector content onto the original PDF
+  // ---------------------------------------------------------------------
+
+  function asciiFromBytes(u8) {
+    let s = '';
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    }
+    return s;
+  }
+
+  // After decrypting an encrypted PDF, the parser keeps the old cross-reference
+  // streams as opaque (invalid) objects. They still mention /Encrypt and would
+  // otherwise be copied into the export verbatim, making the output look
+  // encrypted to PDF readers. Drop them; the writer generates fresh xref data.
+  function stripStaleEncryptionObjects(pdfDoc) {
+    const ctx = pdfDoc.context;
+    if (!ctx || typeof ctx.enumerateIndirectObjects !== 'function') return;
+    const { PDFName, PDFInvalidObject } = PDFLib;
+    const entries = Array.from(ctx.enumerateIndirectObjects());
+    for (const [ref, obj] of entries) {
+      if (!obj) continue;
+      if (PDFInvalidObject && obj instanceof PDFInvalidObject && obj.data) {
+        const text = asciiFromBytes(obj.data);
+        if (/\/Encrypt\b|\/Type\s*\/XRef\b/.test(text)) ctx.delete(ref);
+        continue;
+      }
+      if (obj.dict) {
+        const type = obj.dict.get(PDFName.of('Type'));
+        const isXRef = type === PDFName.of('XRef');
+        const isObjStm = type === PDFName.of('ObjStm');
+        const hasEncrypt = !!obj.dict.get(PDFName.of('Encrypt'));
+        if (isXRef || (isObjStm && hasEncrypt)) ctx.delete(ref);
+      }
+    }
+  }
+
+  async function loadOriginalForExport() {
+    const bytes = state.originalBytes.slice();
+    const options = { updateFieldAppearances: false };
+    let pdfDoc;
+    let decrypted = false;
+    try {
+      pdfDoc = await PDFLib.PDFDocument.load(bytes, options);
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      if (!/encrypt/i.test(msg)) throw err;
+      // Many exam papers are encrypted with an empty user password (owner
+      // restrictions only). Decrypt with that password so we can annotate and
+      // export a clean, unprotected copy.
+      pdfDoc = await PDFLib.PDFDocument.load(bytes, { ...options, password: '' });
+      decrypted = true;
+    }
+    if (decrypted) stripStaleEncryptionObjects(pdfDoc);
+    return pdfDoc;
+  }
+
+  // SVG path string for a polygon/polyline given in PDF user space (y up).
+  // drawSvgPath works in y-down coordinates, hence the negated y values.
+  function pdfSvgPath(pdfPoints, closed) {
+    let d = '';
+    for (let i = 0; i < pdfPoints.length; i++) {
+      d += `${i === 0 ? 'M' : 'L'} ${pdfPoints[i].x.toFixed(2)} ${(-pdfPoints[i].y).toFixed(2)} `;
+    }
+    if (closed) d += 'Z';
+    return d;
+  }
+
+  async function buildExportBytes() {
+    if (!state.originalBytes) throw new Error('No document is open.');
+    const pdfDoc = await loadOriginalForExport();
+    const pdfPages = pdfDoc.getPages();
+    const { rgb, BlendMode, LineCapStyle } = PDFLib;
+
+    for (const page of state.pages) {
+      if (!page.strokes.length) continue;
+      const target = pdfPages[page.num - 1];
+      if (!target) continue;
+
+      // PDF.js viewport transform maps PDF user space -> page coords. Invert it
+      // so annotations land correctly even on rotated pages.
+      const tr = page.viewportTransform;
+      const a = tr[0];
+      const b = tr[1];
+      const c = tr[2];
+      const d = tr[3];
+      const e = tr[4];
+      const f = tr[5];
+      const det = a * d - b * c;
+      if (!det) continue;
+      const toPdf = (x, y) => {
+        const u = x - e;
+        const v = y - f;
+        return { x: (d * u - c * v) / det, y: (-b * u + a * v) / det };
+      };
+
+      for (const stroke of page.strokes) {
+        if (!stroke.points || !stroke.points.length) continue;
+        const c01 = hexToRgb01(stroke.color);
+        const color = rgb(c01.r, c01.g, c01.b);
+
+        if (stroke.tool === 'shape') {
+          if (stroke.fill) {
+            for (const poly of stroke.fillPaths || []) {
+              if (!poly || poly.length < 3) continue;
+              const pdfPoly = poly.map((p) => toPdf(p.x, p.y));
+              target.drawSvgPath(pdfSvgPath(pdfPoly, true), {
+                x: 0,
+                y: 0,
+                scale: 1,
+                color,
+                opacity: SHAPE_FILL_OPACITY,
+              });
+            }
+          }
+          for (const path of stroke.linePaths || []) {
+            const pp = path.points || [];
+            if (!pp.length) continue;
+            const pdfPts = pp.map((p) => toPdf(p.x, p.y));
+            if (pdfPts.length === 1 && !path.closed) {
+              target.drawCircle({
+                x: pdfPts[0].x,
+                y: pdfPts[0].y,
+                size: Math.max(0.2, stroke.width / 2),
+                color,
+                opacity: 1,
+              });
+              continue;
+            }
+            target.drawSvgPath(pdfSvgPath(pdfPts, !!path.closed), {
+              x: 0,
+              y: 0,
+              scale: 1,
+              borderColor: color,
+              borderWidth: Math.max(0.25, stroke.width),
+              borderOpacity: 1,
+              borderLineCap: LineCapStyle.Round,
+            });
+          }
+          continue;
+        }
+
+        const isHighlighter = stroke.tool === 'highlighter';
+        const opacity = isHighlighter ? HIGHLIGHT_OPACITY : 1;
+        const blendMode = isHighlighter ? BlendMode.Multiply : undefined;
+        // A light simplify pass keeps export paths compact without changing the
+        // visible curve; pressure values ride along on the original objects.
+        const simplified = simplifyPolyline(stroke.points, stroke.tool === 'pen' ? 0.06 : 0.08);
+        const pts = simplified.map((p) => toPdf(p.x, p.y));
+
+        if (pts.length === 1) {
+          target.drawCircle({
+            x: pts[0].x,
+            y: pts[0].y,
+            size: Math.max(0.3, stroke.width / 2),
+            color,
+            opacity,
+            blendMode,
+          });
+          continue;
+        }
+
+        if (isHighlighter) {
+          // A single filled outline keeps the opacity uniform (no dark joints).
+          const tolerance = Math.max(0.12, stroke.width * 0.02);
+          const hlPts = simplifyPolyline(stroke.points, tolerance).map((p) => toPdf(p.x, p.y));
+          const outline = buildHighlightOutline(hlPts, stroke.width / 2);
+          if (outline && outline.length >= 3) {
+            target.drawSvgPath(pdfSvgPath(outline, true), { x: 0, y: 0, scale: 1, color, opacity, blendMode });
+            continue;
+          }
+        }
+
+        if (stroke.tool === 'pen' || stroke.tool === 'fineliner') {
+          // Pen + fineliner export as one smooth filled ribbon polygon per
+          // stroke: vector-clean at any zoom, uniform joins, no bead artifacts.
+          const halfWidths = simplified.map((p) => {
+            const factor = stroke.tool === 'pen' ? pressureFactor(p.p) : 1;
+            return Math.max(0.09, (stroke.width * factor) / 2);
+          });
+          const outline = Geometry.buildRibbonOutline(pts, halfWidths);
+          if (outline && outline.length >= 3) {
+            target.drawSvgPath(pdfSvgPath(outline, true), { x: 0, y: 0, scale: 1, color, opacity, blendMode });
+            continue;
+          }
+          const thickness = Math.max(0.2, stroke.width);
+          for (let i = 1; i < pts.length; i++) {
+            target.drawLine({
+              start: pts[i - 1],
+              end: pts[i],
+              thickness,
+              color,
+              opacity,
+              lineCap: LineCapStyle.Round,
+              blendMode,
+            });
+          }
+        } else {
+          const thickness = Math.max(0.2, stroke.width);
+          for (let i = 1; i < pts.length; i++) {
+            target.drawLine({
+              start: pts[i - 1],
+              end: pts[i],
+              thickness,
+              color,
+              opacity,
+              lineCap: LineCapStyle.Round,
+              blendMode,
+            });
+          }
+        }
+      }
+    }
+    return pdfDoc.save({ useObjectStreams: true });
+  }
+
+  async function exportAnnotatedPdf() {
+    if (!state.pdfDoc || state.loading || state.exporting) return;
+    if (live) finishLive(false);
+    state.exporting = true;
+    refreshChrome();
+    try {
+      // Let the "Exporting…" state paint before the synchronous pdf-lib work.
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const bytes = await buildExportBytes();
+      const base = (state.fileName || 'document').replace(/\.pdf$/i, '');
+      // Library copies live inside the app's data folder, so don't suggest
+      // saving exports back into it.
+      const directory = state.filePath ? state.filePath.replace(/[\\/][^\\/]*$/, '') : '';
+      const result = await window.api.savePdf({
+        defaultName: `${base} - annotated.pdf`,
+        data: bytes,
+        directory,
+      });
+      if (result && result.error) throw new Error(result.error);
+      if (result && !result.canceled) {
+        const savedName = String(result.path || '').split(/[\\/]/).pop() || 'PDF';
+        if (state.item) {
+          // Library documents (notebooks + imported PDFs) keep autosaving into
+          // the library; exporting is just a separate copy.
+          scheduleAutosave(60);
+        } else {
+          state.savedTop = topUndoAction();
+          state.structureDirty = false;
+          syncDirtyUI();
+        }
+        toast(`Exported “${savedName}”`, 'success', 3800);
+      }
+    } catch (err) {
+      console.error('Export failed', err);
+      toast(`Export failed: ${err && err.message ? err.message : err}`, 'error', 6000);
+    } finally {
+      state.exporting = false;
+      refreshChrome();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Thumbnail generation (PDF bytes -> JPEG data URL for the library)
+  // ---------------------------------------------------------------------
+
+  async function renderThumbnailFromBytes(bytes) {
+    let doc = null;
+    try {
+      const arr = toUint8Array(bytes);
+      const params = {
+        data: arr.slice(),
+        cMapUrl: new URL('vendor/cmaps/', window.location.href).href,
+        cMapPacked: true,
+        standardFontDataUrl: new URL('vendor/standard_fonts/', window.location.href).href,
+      };
+      doc = await pdfjsLib.getDocument(params).promise;
+      const page = await doc.getPage(1);
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = 360 / Math.max(1, baseVp.width);
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(vp.width));
+      canvas.height = Math.max(1, Math.round(vp.height));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
+      return canvas.toDataURL('image/jpeg', 0.82);
+    } catch (err) {
+      console.warn('Thumbnail generation failed', err);
+      return null;
+    } finally {
+      if (doc) {
+        try {
+          await doc.destroy();
+        } catch (_) {}
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Autosave (notebooks + imported PDFs), adding notebook pages
+  // ---------------------------------------------------------------------
+
+  // A fresh JSON snapshot of every page's strokes. Editable annotations are
+  // stored in a sidecar next to the untouched base PDF (data/library/<id>.ink.json)
+  // so they stay modifiable/erasable forever; only Export bakes them into a PDF.
+  function serializeAnnotations() {
+    const strokes = {};
+    for (const page of state.pages) {
+      if (page.strokes && page.strokes.length) strokes[page.num] = page.strokes;
+    }
+    return { version: 1, strokes: JSON.parse(JSON.stringify(strokes)) };
+  }
+
+  function normalizeStoredStrokes(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const s of list) {
+      if (!s || typeof s !== 'object') continue;
+      if (!Array.isArray(s.points) || s.points.length === 0) continue;
+      if (typeof s.color !== 'string') continue;
+      if (s.tool !== 'pen' && s.tool !== 'fineliner' && s.tool !== 'highlighter' && s.tool !== 'shape') continue;
+      if (s.tool === 'shape' && !Array.isArray(s.linePaths)) continue;
+      out.push(s);
+    }
+    return out;
+  }
+
+  // Builds a library-card thumbnail (JPEG data URL) from the current page 1
+  // without running a full pdf-lib export or spinning up a temporary PDF.js
+  // document for every autosave.
+  function captureDocumentThumb() {
+    const page = getPage(1);
+    if (!page || !page.pageProxy) return Promise.resolve(null);
+    const w = 360;
+    const h = Math.max(1, Math.round(w * (page.pdfHeight / Math.max(1, page.pdfWidth))));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    let drew = false;
+    if (page.rendered && page.pdfCanvas && page.pdfCanvas.width > 0) {
+      try {
+        ctx.drawImage(page.pdfCanvas, 0, 0, w, h);
+        drew = true;
+      } catch (_) {}
+    }
+    if (!drew) {
+      const base = thumbBaseCache.get(1);
+      if (base && base.canvas && base.canvas.width > 0) {
+        try {
+          ctx.drawImage(base.canvas, 0, 0, w, h);
+          drew = true;
+        } catch (_) {}
+      }
+    }
+    if (!drew) {
+      // Page 1 isn't rasterised right now; keep the previous library thumbnail
+      // instead of spinning up another PDF render just to refresh it.
+      releaseCanvas(canvas);
+      return Promise.resolve(null);
+    }
+    try {
+      drawInkOnThumb(ctx, page, w, h);
+      const url = canvas.toDataURL('image/jpeg', 0.82);
+      releaseCanvas(canvas);
+      return Promise.resolve(url);
+    } catch (_) {
+      releaseCanvas(canvas);
+      return Promise.resolve(null);
+    }
+  }
+
+  // Snapshot only the pages that changed since the last successful autosave.
+  // Each snapshot keeps its page revision so edits made while the IPC save is
+  // in flight stay dirty for the next pass instead of being dropped.
+  function buildInkSaveBatch() {
+    const set = {};
+    const saved = [];
+    for (const num of Array.from(dirtyInkPages)) {
+      const page = getPage(num);
+      if (!page) {
+        dirtyInkPages.delete(num);
+        continue;
+      }
+      const version = page.inkVersion || 0;
+      // Empty arrays tell the main process to remove that page from the sidecar.
+      set[num] = page.strokes.length ? JSON.parse(JSON.stringify(page.strokes)) : [];
+      saved.push({ num, version });
+    }
+    const pageNums = saved.map((s) => s.num);
+    const patch = { set };
+    return {
+      patch,
+      saved,
+      pageNums,
+      bytes: pageNums.length ? JSON.stringify(patch).length : 0,
+    };
+  }
+
+  // Every document backed by a library item autosaves its editable strokes
+  // into that item's annotation sidecar and refreshes its thumbnail. Saves are
+  // incremental (changed pages only) and skipped for the JPEG thumbnail unless
+  // page 1 itself changed, so writing long PDFs stays cheap.
+  function scheduleAutosave(delay = AUTOSAVE_DELAY) {
+    if (!state.item || !state.pdfDoc) return;
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = 0;
+      if (!state.item || !state.pdfDoc) return;
+      if (state.loading || state.exporting) {
+        scheduleAutosave(400);
+        return;
+      }
+      // Never stall an in-progress stroke with serialization or disk writes.
+      if (live) {
+        scheduleAutosave(250);
+        return;
+      }
+      if (!isDirtyNow()) return;
+      autosaveOnce();
+    }, delay);
+  }
+
+  async function autosaveOnce() {
+    if (autosavePromise) return autosavePromise;
+    if (!state.item || !state.pdfDoc) return true;
+    if (state.loading || state.exporting || live) return false;
+    const itemId = state.item.id;
+    const topAtStart = topUndoAction();
+    const structureAtStart = !!state.structureDirty;
+    const pagesAtStart = state.numPages;
+    const titleAtStart = state.item.title;
+    const batch = buildInkSaveBatch();
+    const page1Dirty = batch.saved.some((s) => s.num === 1);
+    autosavePromise = (async () => {
+      const startedAt = performance.now();
+      let ok = false;
+      try {
+        const thumb = page1Dirty ? await captureDocumentThumb() : null;
+        const payload = {
+          id: itemId,
+          pageCount: pagesAtStart,
+          title: titleAtStart,
+        };
+        if (batch.pageNums.length) payload.inkPatch = batch.patch;
+        if (thumb) payload.thumb = thumb;
+        const res = await window.api.libraryUpdate(payload);
+        if (res && res.error) throw new Error(res.error);
+        if (state.item && state.item.id === itemId) {
+          state.savedTop = topAtStart;
+          if (structureAtStart && state.numPages === pagesAtStart) state.structureDirty = false;
+          for (const item of batch.saved) {
+            const page = getPage(item.num);
+            if (page && (page.inkVersion || 0) === item.version) dirtyInkPages.delete(item.num);
+          }
+          if (res && res.item) {
+            const merged = { ...state.item, ...res.item };
+            if (res.item.thumb !== undefined) merged.thumb = res.item.thumb;
+            state.item = merged;
+          }
+          autosaveStats.saves++;
+          autosaveStats.lastPages = batch.pageNums;
+          autosaveStats.lastBytes = batch.bytes;
+          autosaveStats.lastMs = Math.round(performance.now() - startedAt);
+          autosaveStats.lastThumb = !!thumb;
+          autosaveStats.totalSavedPages += batch.pageNums.length;
+          syncDirtyUI();
+        }
+        ok = true;
+      } catch (err) {
+        console.error('Autosave failed', err);
+        toast(`Couldn't save changes: ${err && err.message ? err.message : err}`, 'error', 5000);
+      } finally {
+        autosavePromise = null;
+      }
+      return ok;
+    })();
+    return autosavePromise;
+  }
+
+  async function flushAutosave() {
+    if (!state.item || !state.pdfDoc) return true;
+    clearTimeout(autosaveTimer);
+    autosaveTimer = 0;
+    if (live) finishLive(false);
+    let tries = 0;
+    while (state.item && state.pdfDoc) {
+      if (autosavePromise) {
+        await autosavePromise;
+        continue;
+      }
+      if (!isDirtyNow()) return true;
+      if (tries >= 5) break;
+      tries++;
+      const ok = await autosaveOnce();
+      if (!ok) return false;
+    }
+    return !isDirtyNow();
+  }
+
+  async function addNotebookPage() {
+    if (!state.isNotebook || !state.item || state.loading || state.exporting || notebookAppending) return false;
+    if (live) finishLive(false);
+    notebookAppending = true;
+    try {
+      // Persist editable ink to the sidecar first, so the base PDF we append to
+      // contains no flattened ink at all.
+      const flushed = await flushAutosave();
+      if (!flushed) return false;
+      if (state.loading || state.exporting || !state.isNotebook || !state.item) return false;
+      const itemBefore = { ...state.item };
+      const annotations = serializeAnnotations();
+      state.loading = true;
+      refreshChrome();
+      showLoading(true, 'Adding page…');
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const base = state.originalBytes;
+        if (!base || !base.byteLength) throw new Error('The notebook base PDF is unavailable.');
+        const doc = await PDFLib.PDFDocument.load(base.slice());
+        const paperBytes = await Geometry.buildNotebookPdf(PDFLib, {
+          paper: itemBefore.paper || 'lined',
+          paperOption: itemBefore.paperOption || undefined,
+          pages: 1,
+        });
+        const paperDoc = await PDFLib.PDFDocument.load(paperBytes);
+        const [copied] = await doc.copyPages(paperDoc, [0]);
+        doc.addPage(copied);
+        const newBytes = await doc.save({ useObjectStreams: true });
+        const newCount = doc.getPageCount();
+        // Save the new unannotated base PDF + page count into the library. The
+        // annotation sidecar is left untouched (annotations stay editable).
+        const res = await window.api.libraryUpdate({
+          id: itemBefore.id,
+          data: newBytes,
+          pageCount: newCount,
+          title: itemBefore.title,
+        });
+        if (!res || res.error) throw new Error((res && res.error) || 'Could not save the new page.');
+        const item = { ...itemBefore, ...(res.item || {}), pageCount: newCount };
+        state.loading = false;
+        showLoading(false);
+        const ok = await loadPdfBytes(newBytes, {
+          name: item.fileName || `${item.title}.pdf`,
+          path: '',
+          item,
+          annotations,
+        });
+        if (!ok) return false;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        scrollToPageNumber(newCount);
+        return true;
+      } catch (err) {
+        console.error('Add page failed', err);
+        toast(`Could not add page: ${err && err.message ? err.message : err}`, 'error', 5500);
+        return false;
+      } finally {
+        if (state.loading) {
+          state.loading = false;
+          showLoading(false);
+        }
+        refreshChrome();
+      }
+    } finally {
+      notebookAppending = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Opening / closing documents
+  // ---------------------------------------------------------------------
+
+  async function cleanupDocument() {
+    if (confirmResolver) closeConfirm(false);
+    cancelNotebookHold();
+    notebookAppending = false;
+    if (live) finishLive(true);
+    if (liveRaf) {
+      cancelAnimationFrame(liveRaf);
+      liveRaf = 0;
+    }
+    if (scrollRaf) {
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
+    }
+    clearTimeout(viewerResizeTimer);
+    viewerResizeTimer = 0;
+    for (const id of redrawRafs.values()) cancelAnimationFrame(id);
+    redrawRafs.clear();
+    renderQueue = [];
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    if (viewerRO) {
+      viewerRO.disconnect();
+      viewerRO = null;
+    }
+    teardownThumbnails();
+    for (const page of state.pages) {
+      releasePage(page);
+      try {
+        if (page.pageProxy && typeof page.pageProxy.cleanup === 'function') page.pageProxy.cleanup();
+      } catch (_) {}
+      if (page.wrapper) {
+        page.wrapper.remove();
+        page.wrapper = null;
+      }
+      page.pageProxy = null;
+      page.strokes = [];
+    }
+    pageByNumber.clear();
+    pageByWrapper.clear();
+    // Leave presentation / fullscreen-view when returning to the library so
+    // the home screen is never stuck with hidden chrome or a rotated stage.
+    resetViewModesForCleanup();
+    if (state.notebookModalOpen) closeNotebookModal();
+    state.settingsOpen = false;
+    clearTimeout(autosaveTimer);
+    autosaveTimer = 0;
+    state.pages = [];
+    state.numPages = 0;
+    state.undoStack = [];
+    state.redoStack = [];
+    state.savedTop = null;
+    state.structureDirty = false;
+    state.currentPage = 1;
+    state.fitMode = true;
+    state.fitKind = 'width';
+    state.zoom = 1;
+    dirtyInkPages.clear();
+    state.fileName = '';
+    state.filePath = '';
+    state.originalBytes = null;
+    state.item = null;
+    state.isNotebook = false;
+    const doc = state.pdfDoc;
+    state.pdfDoc = null;
+    if (doc) {
+      try {
+        await doc.destroy();
+      } catch (_) {}
+    }
+    pagesEl.innerHTML = '';
+    pagesEl.style.width = '';
+    pagesEl.style.height = '';
+    pagesEl.style.minWidth = '';
+    pagesEl.classList.remove('is-rotated');
+    document.body.classList.remove('has-document');
+    syncViewModeUI();
+    syncDirtyUI();
+    syncHistoryUI();
+    syncZoomUI();
+    updateFileInfo();
+    updatePageIndicator();
+  }
+
+  async function loadPdfBytes(data, meta = {}) {
+    if (state.loading || state.exporting) return false;
+    // Library documents autosave: never drop pending edits when replacing the
+    // current document (going home, opening another file or picking another card).
+    if (state.pdfDoc && state.item) {
+      if (live) finishLive(false);
+      const flushed = await flushAutosave();
+      if (!flushed) return false;
+      if (state.loading || state.exporting) return false;
+    }
+    let bytes;
+    try {
+      bytes = toUint8Array(data);
+    } catch (_) {
+      toast('Unsupported file data.', 'error', 5000);
+      return false;
+    }
+    if (!bytes.byteLength) {
+      toast('That file is empty.', 'error', 4500);
+      return false;
+    }
+
+    const token = ++docLoadToken;
+    state.loading = true;
+    let success = false;
+    refreshChrome();
+    showLoading(true, 'Opening PDF…');
+
+    try {
+      await cleanupDocument();
+      if (token !== docLoadToken) return false;
+
+      const original = bytes.slice();
+      const params = {
+        data: bytes.slice(),
+        cMapUrl: new URL('vendor/cmaps/', window.location.href).href,
+        cMapPacked: true,
+        standardFontDataUrl: new URL('vendor/standard_fonts/', window.location.href).href,
+      };
+      const task = pdfjsLib.getDocument(params);
+      task.onProgress = ({ loaded, total }) => {
+        if (total > 0) {
+          const pct = Math.min(100, Math.round((loaded / total) * 100));
+          showLoading(true, `Opening PDF… ${pct}%`);
+        }
+      };
+      const pdfDoc = await task.promise;
+      state.pdfDoc = pdfDoc;
+      state.originalBytes = original;
+      state.fileName = meta.name || (meta.item && meta.item.fileName) || 'document.pdf';
+      state.filePath = meta.path || '';
+      state.numPages = pdfDoc.numPages;
+      state.item = meta.item || null;
+      state.isNotebook = !!(meta.item && meta.item.kind === 'notebook');
+
+      // Collect page sizes in batches so large documents stay responsive.
+      const pages = new Array(pdfDoc.numPages);
+      const BATCH = 16;
+      for (let start = 1; start <= pdfDoc.numPages; start += BATCH) {
+        const end = Math.min(pdfDoc.numPages, start + BATCH - 1);
+        showLoading(true, `Preparing pages… ${end} / ${pdfDoc.numPages}`);
+        const batch = [];
+        for (let n = start; n <= end; n++) batch.push(pdfDoc.getPage(n));
+        const loaded = await Promise.all(batch);
+        for (let i = 0; i < loaded.length; i++) {
+          const proxy = loaded[i];
+          const num = start + i;
+          const vp = proxy.getViewport({ scale: 1 });
+          pages[num - 1] = {
+            num,
+            pageProxy: proxy,
+            pdfWidth: vp.width,
+            pdfHeight: vp.height,
+            viewportTransform: vp.transform.slice(),
+            strokes: [],
+            wrapper: null,
+            pdfCanvas: null,
+            overlay: null,
+            rendered: false,
+            renderZoom: 0,
+            renderViewport: null,
+            renderTask: null,
+            renderScheduled: false,
+            scheduledZoom: 0,
+            visible: false,
+            inkVersion: 0,
+          };
+        }
+      }
+      state.pages = pages;
+      for (const page of pages) pageByNumber.set(page.num, page);
+
+      // Restore editable annotations saved in the library sidecar. Strokes are
+      // stored in PDF viewport space (scale 1), exactly like live strokes, so
+      // they can be redrawn, erased and undone just like freshly drawn ink.
+      const storedStrokes = meta.annotations && meta.annotations.strokes ? meta.annotations.strokes : null;
+      if (storedStrokes && typeof storedStrokes === 'object') {
+        for (const page of pages) {
+          const list = storedStrokes[page.num] || storedStrokes[String(page.num)];
+          if (Array.isArray(list) && list.length) page.strokes = normalizeStoredStrokes(list);
+        }
+      }
+
+      const frag = document.createDocumentFragment();
+      for (const page of pages) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'page';
+        wrapper.dataset.page = String(page.num);
+        const tag = document.createElement('span');
+        tag.className = 'page-tag';
+        tag.textContent = String(page.num);
+        wrapper.appendChild(tag);
+        page.wrapper = wrapper;
+        pageByWrapper.set(wrapper, page);
+        // Even before the lazy renderer creates the overlay canvas, a
+        // pointer-down on the page wrapper should start ink rather than be
+        // ignored; the overlay's own listener handles events once it exists.
+        wrapper.addEventListener('pointerdown', (e) => {
+          if (e.target === page.overlay) return;
+          onPointerDown(page, e);
+        });
+        frag.appendChild(wrapper);
+      }
+      pagesEl.appendChild(frag);
+
+      document.body.classList.add('has-document');
+      viewer.scrollTop = 0;
+      viewer.scrollLeft = 0;
+      state.currentPage = 1;
+
+      state.fitMode = true;
+      state.zoom = computeFitZoom(state.fitKind);
+      for (const page of pages) applyPageSize(page);
+      // Recreate the page/scroll observers for this document (cleanupDocument
+      // disconnects the previous ones), observing the new wrappers.
+      setupObservers();
+      setupThumbnails(pages);
+      applyCursor();
+
+      // Imported PDFs are copied into the library so they show up on the home
+      // screen next time. Notebooks already carry their library item.
+      if (!meta.item && !meta.skipLibrary && window.api && typeof window.api.libraryAdd === 'function') {
+        showLoading(true, 'Adding to library…');
+        try {
+          const titleSource = state.fileName || 'document.pdf';
+          const title = titleSource.replace(/\.pdf$/i, '') || titleSource;
+          const thumb = await renderThumbnailFromBytes(original);
+          const res = await window.api.libraryAdd({
+            kind: 'pdf',
+            title,
+            fileName: titleSource,
+            sourcePath: meta.path || null,
+            pageCount: state.numPages,
+            data: original.slice(),
+            thumb,
+          });
+          if (res && res.item && state.pdfDoc === pdfDoc) {
+            state.item = res.item;
+            state.isNotebook = false;
+          }
+        } catch (err) {
+          console.warn('Could not add PDF to library', err);
+        }
+      }
+
+      success = true;
+      return true;
+    } catch (err) {
+      console.error('Failed to open PDF', err);
+      const message =
+        err && err.name === 'PasswordException'
+          ? 'This PDF is password-protected. Remove its password and try again.'
+          : err && err.message
+            ? err.message
+            : String(err);
+      toast(`Could not open PDF: ${message}`, 'error', 6000);
+      try {
+        await cleanupDocument();
+      } catch (_) {}
+      return false;
+    } finally {
+      state.loading = false;
+      showLoading(false);
+      refreshChrome();
+      if (success) {
+        // A freshly opened document (including restored editable annotations)
+        // is the saved state: edits made from now on are what triggers autosave.
+        state.savedTop = topUndoAction();
+        state.structureDirty = false;
+        activateVisiblePages();
+        updatePageIndicator();
+        syncDirtyUI();
+        updateFileInfo();
+        viewer.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  async function confirmDiscardDirty() {
+    if (state.loading || state.exporting) return false;
+    if (!state.pdfDoc) return true;
+    if (state.item) {
+      // Library documents (notebooks and imported PDFs) are autosaved: flush
+      // any pending edits instead of discarding them.
+      if (live) finishLive(false);
+      return flushAutosave();
+    }
+    if (!state.dirty) return true;
+    return confirmDialog({
+      title: 'Discard your annotations?',
+      message: 'You have annotations that have not been saved. Opening another document will discard them.',
+      confirmLabel: 'Discard & continue',
+      cancelLabel: 'Keep editing',
+    });
+  }
+
+  // Opens a PDF picked or dropped from disk. If the same file was imported
+  // before, its library copy may hold autosaved annotations, so reopen that
+  // saved copy instead of replacing it with the unannotated file on disk.
+  async function openDiskPdf({ name, path: sourcePath, data }) {
+    if (sourcePath && window.api && typeof window.api.libraryFindBySource === 'function') {
+      try {
+        const found = await window.api.libraryFindBySource(sourcePath);
+        if (found && found.id) {
+          const res = await window.api.libraryOpen(found.id);
+          if (res && !res.error && res.item) {
+            const item = res.item;
+            const itemName = item.fileName || `${item.title || 'document'}.pdf`;
+            return loadPdfBytes(res.data, {
+              name: itemName,
+              path: sourcePath,
+              item,
+              annotations: res.annotations || null,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Could not look up a previously imported PDF', err);
+      }
+    }
+    return loadPdfBytes(data, { name, path: sourcePath });
+  }
+
+  async function openViaDialog() {
+    if (state.loading || state.exporting) return;
+    if (!(await confirmDiscardDirty())) return;
+    try {
+      const res = await window.api.openPdf();
+      if (!res || res.canceled) return;
+      if (res.error) {
+        toast(`Could not read file: ${res.error}`, 'error', 5500);
+        return;
+      }
+      await openDiskPdf({ name: res.name, path: res.path, data: res.data });
+    } catch (err) {
+      console.error(err);
+      toast(`Could not open PDF: ${err && err.message ? err.message : err}`, 'error', 6000);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Home screen: library of PDFs + notebooks
+  // ---------------------------------------------------------------------
+
+  const TRASH_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+  const FALLBACK_THUMB_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7"/><path d="M9 11h5"/></svg>';
+
+  async function refreshLibrary() {
+    if (!window.api || typeof window.api.libraryList !== 'function') return;
+    try {
+      const res = await window.api.libraryList();
+      state.library = res && Array.isArray(res.items) ? res.items : [];
+    } catch (err) {
+      console.warn('Library list failed', err);
+      state.library = [];
+    }
+    renderLibrary();
+  }
+
+  function renderLibrary() {
+    const items = state.library;
+    libraryEmpty.hidden = items.length > 0;
+    libraryGrid.hidden = items.length === 0;
+    if (homeSub) {
+      homeSub.textContent = items.length
+        ? `${items.length} item${items.length === 1 ? '' : 's'} in your library — pick up where you left off.`
+        : 'Pick up where you left off, open a PDF, or start a fresh notebook.';
+    }
+    libraryGrid.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const card = document.createElement('div');
+      card.className = 'lib-card';
+      card.dataset.id = item.id;
+      card.dataset.kind = item.kind || 'pdf';
+
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'lib-thumb-wrap';
+
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'lib-open';
+      const itemTitle = item.title || item.fileName || 'Untitled';
+      openBtn.title = `Open ${itemTitle}`;
+      openBtn.setAttribute('aria-label', `Open ${itemTitle}`);
+
+      const thumb = document.createElement('span');
+      thumb.className = 'lib-thumb';
+      if (item.thumb) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.draggable = false;
+        img.src = item.thumb;
+        thumb.appendChild(img);
+      } else {
+        const empty = document.createElement('span');
+        empty.className = 'lib-thumb-empty';
+        empty.innerHTML = FALLBACK_THUMB_SVG;
+        thumb.appendChild(empty);
+      }
+      openBtn.appendChild(thumb);
+      thumbWrap.appendChild(openBtn);
+
+      if (item.kind === 'notebook') {
+        const badge = document.createElement('span');
+        badge.className = 'lib-badge';
+        badge.textContent = `${PAPER_LABELS[item.paper] || 'Lined'} notebook`;
+        thumbWrap.appendChild(badge);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'lib-delete';
+      delBtn.title = 'Remove from library';
+      delBtn.setAttribute('aria-label', `Remove ${itemTitle} from library`);
+      delBtn.innerHTML = TRASH_SVG;
+      thumbWrap.appendChild(delBtn);
+      card.appendChild(thumbWrap);
+
+      const meta = document.createElement('div');
+      meta.className = 'lib-meta';
+      const titleBtn = document.createElement('button');
+      titleBtn.type = 'button';
+      titleBtn.className = 'lib-title-btn';
+      titleBtn.title = openBtn.title;
+      const title = document.createElement('span');
+      title.className = 'lib-title';
+      title.textContent = itemTitle;
+      const sub = document.createElement('span');
+      sub.className = 'lib-sub';
+      const pages = Number(item.pageCount) || 0;
+      const paperName = PAPER_LABELS[item.paper] || 'Lined';
+      sub.textContent =
+        item.kind === 'notebook'
+          ? `${Geometry.paperOptionLabel(item.paper, item.paperOption)} · ${pages} page${pages === 1 ? '' : 's'}`
+          : `PDF · ${pages} page${pages === 1 ? '' : 's'}`;
+      titleBtn.append(title, sub);
+      meta.appendChild(titleBtn);
+      card.appendChild(meta);
+
+      openBtn.addEventListener('click', () => openLibraryItem(item.id));
+      titleBtn.addEventListener('click', () => openLibraryItem(item.id));
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteLibraryItem(item);
+      });
+      frag.appendChild(card);
+    }
+    libraryGrid.appendChild(frag);
+  }
+
+  async function openLibraryItem(id) {
+    if (libraryOpening || state.loading || state.exporting) return false;
+    if (state.pdfDoc && !(await confirmDiscardDirty())) return false;
+    libraryOpening = true;
+    try {
+      const res = await window.api.libraryOpen(id);
+      if (!res || res.error || !res.item) {
+        toast(`Could not open: ${(res && res.error) || 'unknown error'}`, 'error', 5000);
+        return false;
+      }
+      const item = res.item;
+      const name = item.fileName || `${item.title || 'document'}.pdf`;
+      return await loadPdfBytes(res.data, {
+        name,
+        path: '',
+        item,
+        annotations: res.annotations || null,
+      });
+    } catch (err) {
+      console.error(err);
+      toast(`Could not open item: ${err && err.message ? err.message : err}`, 'error', 5000);
+      return false;
+    } finally {
+      libraryOpening = false;
+    }
+  }
+
+  async function deleteLibraryItem(item) {
+    const title = item.title || item.fileName || 'this item';
+    const ok = await confirmDialog({
+      title: `Remove “${title}” from your library?`,
+      message:
+        item.kind === 'notebook'
+          ? 'This notebook and all of its pages will be permanently deleted from the app.'
+          : 'This removes the app’s saved copy. The original PDF file on your disk is not touched.',
+      confirmLabel: 'Remove',
+    });
+    if (!ok) return;
+    if (state.loading || state.exporting) return;
+    try {
+      const res = await window.api.libraryDelete(item.id);
+      if (res && res.error) throw new Error(res.error);
+      await refreshLibrary();
+      toast(`Removed “${title}” from library`, 'info', 2400);
+    } catch (err) {
+      toast(`Could not remove: ${err && err.message ? err.message : err}`, 'error', 5000);
+    }
+  }
+
+  async function goHome() {
+    if (state.loading || state.exporting) return false;
+    if (!state.pdfDoc) {
+      await refreshLibrary();
+      return true;
+    }
+    if (live) finishLive(false);
+    if (state.item) {
+      // Notebooks and imported PDFs autosave into the library: flush pending
+      // edits so going back never loses anything and never needs a prompt.
+      const ok = await flushAutosave();
+      if (!ok) return false;
+    } else if (state.dirty) {
+      const ok = await confirmDialog({
+        title: 'Discard your annotations?',
+        message: 'Your annotations on this PDF have not been saved. Going back to the library will discard them.',
+        confirmLabel: 'Discard & go back',
+        cancelLabel: 'Keep editing',
+      });
+      if (!ok) return false;
+    }
+    await cleanupDocument();
+    await refreshLibrary();
+    updateStatusHint();
+    return true;
+  }
+
+  async function handleCloseRequest() {
+    try {
+      if (state.item) {
+        if (live) finishLive(false);
+        const ok = await flushAutosave();
+        if (window.api && typeof window.api.closeReady === 'function') window.api.closeReady(!!ok);
+        return;
+      }
+      if (window.api && typeof window.api.closeReady === 'function') window.api.closeReady(true);
+    } catch (err) {
+      console.error('Close flush failed', err);
+      if (window.api && typeof window.api.closeReady === 'function') window.api.closeReady(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // New notebook dialog + creation
+  // ---------------------------------------------------------------------
+
+  function syncPaperOptions() {
+    for (const btn of paperOptions) {
+      const on = btn.dataset.paper === state.notebookPaper;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    const paper = state.notebookPaper;
+    const spec = Geometry.PAPER_SPECS[paper] || Geometry.PAPER_SPECS.lined;
+    const options = spec.options || [];
+    const norm = Geometry.normalizePaper(paper, state.notebookPaperChoices[paper]);
+    state.notebookPaperChoices[paper] = norm.option;
+    state.notebookPaperOption = norm.option;
+    notebookPaperOption.innerHTML = '';
+    for (const o of options) {
+      const opt = document.createElement('option');
+      opt.value = o.id;
+      opt.textContent = o.label;
+      notebookPaperOption.appendChild(opt);
+    }
+    notebookPaperOption.value = state.notebookPaperOption;
+    notebookPaperOption.disabled = options.length <= 1;
+    if (notebookPaperOptionLabel) {
+      notebookPaperOptionLabel.textContent =
+        paper === 'lined' ? 'Rule spacing' : paper === 'isometric' ? 'Style' : 'Grid spacing';
+    }
+    for (const p of Geometry.PAPER_ORDER) {
+      updatePaperPreview(p, state.notebookPaperChoices[p]);
+    }
+  }
+
+  // Updates the small SVG pattern preview for a paper card so it reflects the
+  // currently chosen spacing (wide/narrow ruled, grid cell size).
+  function updatePaperPreview(paper, option) {
+    if (paper === 'lined') {
+      const h = option === 'narrow' ? 6.5 : 10;
+      if (linedPat) linedPat.setAttribute('height', String(h));
+      if (linedPatLine) linedPatLine.setAttribute('d', `M0 ${h}H64`);
+    } else if (paper === 'squared') {
+      const c = option === 'narrow' ? 5.5 : 9;
+      if (sqPat) {
+        sqPat.setAttribute('width', String(c));
+        sqPat.setAttribute('height', String(c));
+      }
+      if (sqPatLine) sqPatLine.setAttribute('d', `M${c} 0H0V${c}`);
+    } else if (paper === 'graph') {
+      const c = option === 'wide' ? 6.5 : 4.5;
+      const size = +(c * 5).toFixed(2);
+      if (graphPat) {
+        graphPat.setAttribute('width', String(size));
+        graphPat.setAttribute('height', String(size));
+      }
+      if (graphPatMinor) {
+        let d = '';
+        for (let i = 1; i < 5; i++) {
+          const v = +(c * i).toFixed(2);
+          d += `M${v} 0V${size}M0 ${v}H${size}`;
+        }
+        graphPatMinor.setAttribute('d', d);
+      }
+      if (graphPatMajor) graphPatMajor.setAttribute('d', `M0 0H${size}M0 0V${size}`);
+    } else if (paper === 'dotted') {
+      const c = option === 'wide' ? 10 : 6.5;
+      const half = +(c / 2).toFixed(2);
+      if (dottedPat) {
+        dottedPat.setAttribute('width', String(c));
+        dottedPat.setAttribute('height', String(c));
+      }
+      if (dottedPatDot) {
+        dottedPatDot.setAttribute('cx', String(half));
+        dottedPatDot.setAttribute('cy', String(half));
+        dottedPatDot.setAttribute('r', option === 'wide' ? '1.15' : '0.95');
+      }
+    }
+  }
+
+  function openNotebookModal() {
+    if (state.loading || state.exporting || state.notebookModalOpen) return;
+    state.notebookModalOpen = true;
+    state.notebookPaper = 'lined';
+    state.notebookPaperChoices = { ...DEFAULT_PAPER_CHOICES };
+    notebookName.value = 'Untitled notebook';
+    notebookPages.value = '4';
+    notebookCreate.disabled = false;
+    notebookCreate.textContent = 'Create notebook';
+    syncPaperOptions();
+    notebookOverlay.hidden = false;
+    setTimeout(() => {
+      try {
+        notebookName.focus();
+        notebookName.select();
+      } catch (_) {}
+    }, 0);
+  }
+
+  function closeNotebookModal() {
+    if (!state.notebookModalOpen) return;
+    state.notebookModalOpen = false;
+    notebookOverlay.hidden = true;
+  }
+
+  async function createNotebook(options) {
+    const o = options || {};
+    const title = String(o.title || 'Untitled notebook').trim().slice(0, 80) || 'Untitled notebook';
+    const norm = Geometry.normalizePaper(o.paper, o.paperOption);
+    const paper = norm.paper;
+    const paperOption = norm.option;
+    const pages = clamp(Math.round(Number(o.pages) || 4), 1, 60);
+    const bytes = await Geometry.buildNotebookPdf(PDFLib, { paper, paperOption, pages });
+    const thumb = await renderThumbnailFromBytes(bytes);
+    const safeTitle = title.replace(/[\\/:*?"<>|]/g, '-').trim() || 'Notebook';
+    const fileName = `${safeTitle}.pdf`;
+    const res = await window.api.libraryAdd({
+      kind: 'notebook',
+      title,
+      fileName,
+      paper,
+      paperOption,
+      pageCount: pages,
+      data: bytes,
+      thumb,
+    });
+    if (!res || res.error || !res.item) throw new Error((res && res.error) || 'Could not save notebook');
+    if (o.open !== false) {
+      if (state.pdfDoc && !(await confirmDiscardDirty())) return res.item;
+      await loadPdfBytes(bytes, { name: fileName, path: '', item: res.item });
+    }
+    return res.item;
+  }
+
+  async function submitNotebookModal() {
+    if (notebookCreateBusy) return;
+    notebookCreateBusy = true;
+    notebookCreate.disabled = true;
+    notebookCreate.textContent = 'Creating…';
+    try {
+      const title = notebookName.value.trim() || 'Untitled notebook';
+      const pages = clamp(Math.round(Number(notebookPages.value) || 4), 1, 60);
+      const paper = state.notebookPaper;
+      const paperOption = state.notebookPaperOption;
+      closeNotebookModal();
+      await createNotebook({ title, paper, paperOption, pages });
+    } catch (err) {
+      console.error('Notebook creation failed', err);
+      toast(`Could not create notebook: ${err && err.message ? err.message : err}`, 'error', 5500);
+    } finally {
+      notebookCreateBusy = false;
+      notebookCreate.disabled = false;
+      notebookCreate.textContent = 'Create notebook';
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Drag & drop opening
+  // ---------------------------------------------------------------------
+
+  function hasFileDrag(e) {
+    const dt = e.dataTransfer;
+    if (!dt) return false;
+    try {
+      return Array.from(dt.types || []).includes('Files');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function handleDrop(e) {
+    e.preventDefault();
+    dropDepth = 0;
+    dropOverlay.hidden = true;
+    const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (!files.length) return;
+    const file = files.find((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
+    if (!file) {
+      toast('Please drop a PDF file.', 'error', 3500);
+      return;
+    }
+    if (state.loading || state.exporting) return;
+    if (!(await confirmDiscardDirty())) return;
+
+    let filePath = '';
+    try {
+      if (window.api && typeof window.api.getPathForFile === 'function') {
+        filePath = window.api.getPathForFile(file) || '';
+      }
+    } catch (_) {}
+
+    try {
+      const buf = await file.arrayBuffer();
+      await openDiskPdf({ name: file.name, path: filePath, data: new Uint8Array(buf) });
+    } catch (err) {
+      console.error(err);
+      toast(`Could not read dropped file: ${err && err.message ? err.message : err}`, 'error', 5500);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Menu commands + keyboard shortcuts
+  // ---------------------------------------------------------------------
+
+  function handleMenuCommand(command) {
+    switch (command) {
+      case 'open':
+        openViaDialog();
+        break;
+      case 'export':
+        exportAnnotatedPdf();
+        break;
+      case 'undo':
+        undo();
+        break;
+      case 'redo':
+        redo();
+        break;
+      case 'zoom-in':
+        zoomBy(1.2);
+        break;
+      case 'zoom-out':
+        zoomBy(1 / 1.2);
+        break;
+      case 'fit-width':
+        fitWidth();
+        break;
+      case 'fit-page':
+        fitPage();
+        break;
+      case 'home':
+        goHome();
+        break;
+      case 'toggle-sidebar':
+        toggleSidebar();
+        break;
+      case 'presentation':
+        togglePresentation();
+        break;
+      case 'fullscreen-view':
+        toggleFullscreenView();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function onKeyDown(e) {
+    const key = e.key;
+    if (confirmResolver) {
+      // While the dialog is open, keep keyboard focus trapped to its buttons.
+      if (key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeConfirm(false);
+      } else if (key === 'Tab') {
+        e.preventDefault();
+        if (document.activeElement === confirmCancel) confirmOk.focus();
+        else confirmCancel.focus();
+      } else if (key === 'Enter') {
+        e.preventDefault();
+        if (document.activeElement === confirmOk) closeConfirm(true);
+        else closeConfirm(false);
+      }
+      return;
+    }
+    if (state.notebookModalOpen) {
+      if (key === 'Escape') {
+        e.preventDefault();
+        closeNotebookModal();
+      } else if (key === 'Enter' && document.activeElement !== notebookCancel) {
+        e.preventDefault();
+        submitNotebookModal();
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (key === 'Escape') {
+      if (live) {
+        finishLive(true);
+        syncHistoryUI();
+      } else if (state.settingsOpen) {
+        setSettingsOpen(false);
+      } else if (floatMenuTool) {
+        closeFloatToolMenu();
+      } else if (state.presentation) {
+        exitPresentation();
+      } else if (state.fullscreenView) {
+        exitFullscreenView();
+      }
+      return;
+    }
+    if (!state.pdfDoc || state.loading || state.exporting) return;
+
+    const lower = key.toLowerCase();
+    if (lower === 'p') setTool('pen');
+    else if (lower === 'f') setTool('fineliner');
+    else if (lower === 'h') setTool('highlighter');
+    else if (lower === 's') setTool('shape');
+    else if (lower === 'e') setTool('eraser');
+    else if (key === '[') adjustSize(-1);
+    else if (key === ']') adjustSize(1);
+    else if (key === '+' || key === '=') zoomBy(1.2);
+    else if (key === '-' || key === '_') zoomBy(1 / 1.2);
+    else if (key === '0') fitWidth();
+    else return;
+
+    e.preventDefault();
+  }
+
+  // ---------------------------------------------------------------------
+  // Event wiring
+  // ---------------------------------------------------------------------
+
+  function bindEvents() {
+    btnOpen.addEventListener('click', openViaDialog);
+    btnOpenHome.addEventListener('click', openViaDialog);
+    btnNewNotebook.addEventListener('click', openNotebookModal);
+    btnHome.addEventListener('click', goHome);
+    btnExport.addEventListener('click', exportAnnotatedPdf);
+
+    for (const btn of toolButtons) {
+      if (btn.closest('#float-bar')) continue;
+      btn.addEventListener('click', () => setTool(btn.dataset.tool));
+    }
+    for (const wrap of floatToolWraps) {
+      const tool = wrap.dataset.floatToolWrap;
+      const btn = wrap.querySelector('.float-tool');
+      const slider = wrap.querySelector('.float-tool-menu-slider');
+      const hasMenu = !!floatMenuFor(tool);
+      if (btn) {
+        btn.addEventListener('click', () => {
+          if (state.tool === tool) {
+            if (hasMenu) toggleFloatToolMenu(tool);
+            else closeFloatToolMenu();
+            return;
+          }
+          closeFloatToolMenu();
+          setTool(tool);
+        });
+      }
+      if (slider) {
+        slider.addEventListener('input', () => setToolSize(slider.value, tool));
+      }
+    }
+    for (const btn of shapeButtons) {
+      btn.addEventListener('click', () => setShapeKind(btn.dataset.shape));
+    }
+    for (const btn of fillButtons) {
+      btn.addEventListener('click', () => setShapeFill(btn.dataset.fill === '1'));
+    }
+    for (const btn of swatchButtons) {
+      btn.addEventListener('click', () => setColor(btn.dataset.color));
+    }
+    colorInput.addEventListener('input', () => setColor(colorInput.value));
+    colorInput.addEventListener('change', () => setColor(colorInput.value));
+    for (const btn of floatSwatchButtons) {
+      btn.addEventListener('click', () => selectFloatSlot(btn.dataset.floatSlot));
+    }
+    if (floatColorInput) {
+      floatColorInput.addEventListener('input', () => setFloatSlotColor(floatColorInput.value));
+      floatColorInput.addEventListener('change', () => setFloatSlotColor(floatColorInput.value));
+    }
+
+    sizeSlider.addEventListener('input', () => setToolSize(sizeSlider.value));
+
+    btnToolSettings.addEventListener('click', toggleSettings);
+    settingsClose.addEventListener('click', () => setSettingsOpen(false));
+    settingThickness.addEventListener('input', () => setToolSize(settingThickness.value));
+    settingStab.addEventListener('input', () => setStabilization(state.tool, settingStab.value));
+    settingHoldShape.addEventListener('change', () => setGesture(state.tool, 'holdShape', settingHoldShape.checked));
+    settingScribbleErase.addEventListener('change', () =>
+      setGesture(state.tool, 'scribbleErase', settingScribbleErase.checked)
+    );
+    // Clicking anywhere outside the toolbar / settings popover dismisses it.
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!state.settingsOpen) return;
+        const t = e.target;
+        if (t && t.closest && (t.closest('#settings-panel') || t.closest('#toolbar'))) return;
+        setSettingsOpen(false);
+      },
+      true
+    );
+
+    btnSidebar.addEventListener('click', toggleSidebar);
+    btnSidebarCollapse.addEventListener('click', () => setSidebarCollapsed(true));
+    thumbList.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.thumb') : null;
+      if (!btn || !thumbList.contains(btn)) return;
+      const num = Number(btn.dataset.page);
+      if (num) scrollToPageNumber(num);
+    });
+    btnAddPage.addEventListener('click', addNotebookPage);
+
+    btnUndo.addEventListener('click', undo);
+    btnRedo.addEventListener('click', redo);
+    btnClear.addEventListener('click', clearCurrentPage);
+
+    confirmOk.addEventListener('click', () => closeConfirm(true));
+    confirmCancel.addEventListener('click', () => closeConfirm(false));
+    confirmOverlay.addEventListener('pointerdown', (e) => {
+      if (e.target === confirmOverlay) closeConfirm(false);
+    });
+
+    for (const btn of paperOptions) {
+      btn.addEventListener('click', () => {
+        const paper = btn.dataset.paper;
+        if (!Geometry.PAPER_SPECS[paper]) return;
+        state.notebookPaper = paper;
+        syncPaperOptions();
+      });
+    }
+    notebookPaperOption.addEventListener('change', () => {
+      const paper = state.notebookPaper;
+      const choice = Geometry.normalizePaper(paper, notebookPaperOption.value).option;
+      state.notebookPaperChoices[paper] = choice;
+      state.notebookPaperOption = choice;
+      notebookPaperOption.value = choice;
+      updatePaperPreview(paper, choice);
+    });
+    notebookCancel.addEventListener('click', closeNotebookModal);
+    notebookCreate.addEventListener('click', submitNotebookModal);
+    notebookOverlay.addEventListener('pointerdown', (e) => {
+      if (e.target === notebookOverlay) closeNotebookModal();
+    });
+    notebookName.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitNotebookModal();
+      }
+    });
+    notebookPages.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitNotebookModal();
+      }
+    });
+
+    btnZoomOut.addEventListener('click', () => zoomBy(1 / 1.2));
+    btnZoomIn.addEventListener('click', () => zoomBy(1.2));
+    btnFit.addEventListener('click', fitWidth);
+    if (btnFitPage) btnFitPage.addEventListener('click', fitPage);
+
+    if (btnPresent) btnPresent.addEventListener('click', togglePresentation);
+    if (btnFullscreen) btnFullscreen.addEventListener('click', toggleFullscreenView);
+    if (btnExitFullscreen) btnExitFullscreen.addEventListener('click', exitFullscreenView);
+    if (floatExit) floatExit.addEventListener('click', exitPresentation);
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!floatMenuTool) return;
+        const t = e.target;
+        if (t && t.closest && t.closest('.float-tool-wrap')) return;
+        closeFloatToolMenu();
+      },
+      true
+    );
+    if (floatUndo) floatUndo.addEventListener('click', undo);
+    if (floatRedo) floatRedo.addEventListener('click', redo);
+    if (floatZoomOut) floatZoomOut.addEventListener('click', () => zoomBy(1 / 1.2));
+    if (floatZoomIn) floatZoomIn.addEventListener('click', () => zoomBy(1.2));
+    if (floatFitPage) floatFitPage.addEventListener('click', fitPage);
+    window.addEventListener('resize', () => {
+      if (state.presentation) layoutFloatBar();
+    });
+
+    viewer.addEventListener(
+      'scroll',
+      () => {
+        if (notebookHoldStart && !isViewerAtBottom()) cancelNotebookHold();
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          updatePageIndicator();
+        });
+      },
+      { passive: true }
+    );
+    viewer.addEventListener('pointerdown', () => cancelNotebookHold(), { passive: true, capture: true });
+
+    // ⌘/Ctrl + wheel (and trackpad pinch, which Chromium reports as ctrl+wheel)
+    viewer.addEventListener(
+      'wheel',
+      (e) => {
+        if (!(e.ctrlKey || e.metaKey)) {
+          onViewerWheel(e);
+          return;
+        }
+        if (!state.pdfDoc || state.loading) return;
+        e.preventDefault();
+        zoomBy(e.deltaY < 0 ? 1.12 : 1 / 1.12);
+      },
+      { passive: false }
+    );
+
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFileDrag(e)) return;
+      e.preventDefault();
+      dropDepth++;
+      dropOverlay.hidden = false;
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', () => {
+      dropDepth = Math.max(0, dropDepth - 1);
+      if (dropDepth === 0) dropOverlay.hidden = true;
+    });
+    window.addEventListener('drop', handleDrop);
+    window.addEventListener('dragend', () => {
+      dropDepth = 0;
+      dropOverlay.hidden = true;
+    });
+
+    window.addEventListener('keydown', onKeyDown);
+
+    if (window.api && typeof window.api.onMenuCommand === 'function') {
+      window.api.onMenuCommand(handleMenuCommand);
+    }
+    if (window.api && typeof window.api.onRequestClose === 'function') {
+      window.api.onRequestClose(handleCloseRequest);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Init
+  // ---------------------------------------------------------------------
+
+  async function init() {
+    if (window.api && window.api.platform) {
+      document.body.classList.add(`platform-${window.api.platform}`);
+    }
+    try {
+      state.sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === '1';
+    } catch (_) {
+      state.sidebarCollapsed = false;
+    }
+    loadToolSettings();
+    loadFloatPalette();
+    setupObservers();
+    bindEvents();
+    applySidebarState();
+
+    syncToolUI();
+    syncShapeUI();
+    syncColorUI();
+    syncSizeUI();
+    syncZoomUI();
+    syncHistoryUI();
+    syncDirtyUI();
+    refreshChrome();
+    updatePageIndicator();
+
+    // Hooks used by the automated smoke test and for debugging.
+    window.__annotator = {
+      loadBase64: (b64, name, opts) => {
+        const o = opts || {};
+        const fileName = name || 'test.pdf';
+        if (!o.skipLibrary && o.path) {
+          return openDiskPdf({ name: fileName, path: o.path, data: base64ToBytes(b64) });
+        }
+        return loadPdfBytes(base64ToBytes(b64), {
+          name: fileName,
+          path: o.path || '',
+          skipLibrary: !!o.skipLibrary,
+        });
+      },
+      loadBytes: (data, name, opts) => {
+        const o = opts || {};
+        const fileName = name || 'test.pdf';
+        if (!o.skipLibrary && o.path) {
+          return openDiskPdf({ name: fileName, path: o.path, data });
+        }
+        return loadPdfBytes(data, {
+          name: fileName,
+          path: o.path || '',
+          skipLibrary: !!o.skipLibrary,
+        });
+      },
+      getState: () => ({
+        pageCount: state.numPages,
+        fileName: state.fileName,
+        zoom: state.zoom,
+        dirty: state.dirty,
+        tool: state.tool,
+        undo: state.undoStack.length,
+        redo: state.redoStack.length,
+        rendered: state.pages.filter((p) => p.rendered).length,
+        loading: state.loading,
+        exporting: state.exporting,
+        currentPage: state.currentPage,
+        fitMode: state.fitMode,
+        fitKind: state.fitKind,
+        colors: { ...state.colors },
+        sizes: { ...state.sizes },
+        stabilization: { ...state.stabilization },
+        gestures: JSON.parse(JSON.stringify(state.gestures)),
+        settingsOpen: state.settingsOpen,
+        shapeKind: state.shapeKind,
+        shapeFill: state.shapeFill,
+        itemId: state.item ? state.item.id : null,
+        itemKind: state.item ? state.item.kind : null,
+        isNotebook: state.isNotebook,
+        itemPageCount: state.item ? state.item.pageCount : null,
+        paper: state.item ? state.item.paper || null : null,
+        paperOption: state.item ? state.item.paperOption || null : null,
+        notebookPaper: state.notebookPaper,
+        notebookPaperOption: state.notebookPaperOption,
+        title: state.item ? state.item.title || null : null,
+        sidebarCollapsed: state.sidebarCollapsed,
+        libraryCount: state.library.length,
+        presentation: state.presentation,
+        rotate: state.rotate,
+        fullscreenView: state.fullscreenView,
+        notebookHoldActive: !!notebookHoldTimer,
+        notebookAppending,
+      }),
+      getToolSettings: () => ({
+        tool: state.tool,
+        sizes: { ...state.sizes },
+        stabilization: { ...state.stabilization },
+        gestures: JSON.parse(JSON.stringify(state.gestures)),
+      }),
+      getPaperSpecs: () => JSON.parse(JSON.stringify(Geometry.PAPER_SPECS)),
+      getPaperOption: () => ({
+        paper: state.notebookPaper,
+        option: state.notebookPaperOption,
+        choices: { ...state.notebookPaperChoices },
+        selectOptions: Array.from(notebookPaperOption.options).map((o) => ({ value: o.value, label: o.textContent })),
+        disabled: notebookPaperOption.disabled,
+        label: notebookPaperOptionLabel ? notebookPaperOptionLabel.textContent : '',
+      }),
+      setStabilization,
+      setGesture,
+      setSettingsOpen,
+      toggleSettings,
+      isSettingsOpen: () => state.settingsOpen,
+      isDrawing: () => !!live,
+      getLiveState: () => {
+        if (!live) return null;
+        const pts = live.stroke ? live.stroke.points : [];
+        const last = pts.length ? pts[pts.length - 1] : null;
+        return {
+          mode: live.mode,
+          tool: live.tool,
+          pointCount: pts.length,
+          rawCount: live.rawPoints.length,
+          last: last ? { x: last.x, y: last.y } : null,
+          rawLast: live.rawLast ? { x: live.rawLast.x, y: live.rawLast.y } : null,
+          snapped: live.snappedShape ? live.snappedShape.shape : null,
+          ringVisible: !!(live.ringEl && live.ringEl.classList.contains('is-visible')),
+          hasLiveCanvas: !!live.liveCanvas,
+        };
+      },
+      closeNotebookModal,
+      getStrokeCount: (pageNum) => {
+        const p = getPage(pageNum);
+        return p ? p.strokes.length : -1;
+      },
+      getStroke: (pageNum, idx) => {
+        const p = getPage(pageNum);
+        return p ? p.strokes[idx] || null : null;
+      },
+      waitForRender: (pageNum, timeoutMs = 15000) =>
+        new Promise((resolve, reject) => {
+          const started = performance.now();
+          const tick = () => {
+            const p = getPage(pageNum);
+            if (p && p.rendered && p.renderZoom === state.zoom && p.overlay) {
+              resolve(true);
+              return;
+            }
+            if (performance.now() - started > timeoutMs) {
+              reject(new Error(`Timed out waiting for page ${pageNum} to render`));
+              return;
+            }
+            setTimeout(tick, 40);
+          };
+          tick();
+        }),
+      waitForThumb: (pageNum, timeoutMs = 15000) =>
+        new Promise((resolve, reject) => {
+          const started = performance.now();
+          const tick = () => {
+            const rec = thumbEls.get(pageNum);
+            if (rec && rec.btn.classList.contains('is-ready')) {
+              resolve(true);
+              return;
+            }
+            if (performance.now() - started > timeoutMs) {
+              reject(new Error(`Timed out waiting for thumbnail ${pageNum}`));
+              return;
+            }
+            setTimeout(tick, 40);
+          };
+          tick();
+        }),
+      scrollToPage: (pageNum) => scrollToPageNumber(pageNum),
+      setTool,
+      setColor,
+      setToolSize,
+      setShapeKind,
+      setShapeFill,
+      undo,
+      redo,
+      clearCurrentPage,
+      toggleSidebar,
+      setSidebarCollapsed,
+      getThumbState: () => {
+        let ready = 0;
+        for (const rec of thumbEls.values()) if (rec.btn.classList.contains('is-ready')) ready++;
+        return {
+          count: thumbEls.size,
+          ready,
+          collapsed: state.sidebarCollapsed,
+          active: state.currentPage,
+          viewerLeft: viewer.getBoundingClientRect().left,
+          sidebarCount: sidebarCount.textContent,
+        };
+      },
+      isConfirmOpen: () => !!confirmResolver,
+      answerConfirm: (ok) => closeConfirm(!!ok),
+      isNotebookModalOpen: () => state.notebookModalOpen,
+      refreshLibrary,
+      getLibrary: async () => {
+        const res = await window.api.libraryList();
+        return (res.items || []).map((it) => ({
+          id: it.id,
+          kind: it.kind,
+          title: it.title,
+          fileName: it.fileName,
+          paper: it.paper,
+          paperOption: it.paperOption || null,
+          pageCount: it.pageCount,
+          lastOpenedAt: it.lastOpenedAt,
+          hasThumb: !!it.thumb && it.thumb.startsWith('data:image/'),
+        }));
+      },
+      openLibraryItem,
+      goHome,
+      createNotebook,
+      addNotebookPage,
+      flushAutosave,
+      flushNotebookSave: flushAutosave,
+      fitWidth,
+      fitPage,
+      getAutosaveStats: () => ({
+        ...autosaveStats,
+        lastPages: autosaveStats.lastPages.slice(),
+        dirtyPages: Array.from(dirtyInkPages),
+      }),
+      zoomBy,
+      setZoom: (z) => setZoom(z, { fit: false }),
+      enterPresentation,
+      exitPresentation,
+      togglePresentation,
+      enterFullscreenView,
+      exitFullscreenView,
+      toggleFullscreenView,
+      runMenuCommand: handleMenuCommand,
+      isRotatedView,
+      getViewModeState: () => ({
+        presentation: state.presentation,
+        rotate: state.rotate,
+        fullscreenView: state.fullscreenView,
+        rotated: isRotatedView(),
+        floatBarHidden: floatBar ? floatBar.hidden : true,
+        exitFullscreenHidden: btnExitFullscreen ? btnExitFullscreen.hidden : true,
+        bodyPresent: document.body.classList.contains('present-mode'),
+        bodyFullscreen: document.body.classList.contains('fullscreen-view'),
+        pagesRotated: pagesEl.classList.contains('is-rotated'),
+        chromeDisplay: getComputedStyle(document.getElementById('chrome')).display,
+        sidebarDisplay: getComputedStyle(document.getElementById('sidebar')).display,
+        statusbarDisplay: getComputedStyle(document.getElementById('statusbar')).display,
+        pagesWidth: pagesEl.getBoundingClientRect().width,
+        pagesHeight: pagesEl.getBoundingClientRect().height,
+        viewerWidth: viewer.clientWidth,
+        viewerHeight: viewer.clientHeight,
+        fitMode: state.fitMode,
+        fitKind: state.fitKind,
+        zoom: state.zoom,
+        floatSizeText: (() => {
+          const menu = floatMenuFor(state.tool);
+          const el = menu && menu.querySelector('.float-tool-menu-value');
+          return el ? el.textContent : '';
+        })(),
+        floatMenuOpen: floatMenuTool || '',
+        floatZoomText: floatZoomValue ? floatZoomValue.textContent : '',
+        floatPalette: floatPalette.colors.slice(),
+        floatSlot: floatPalette.slot,
+        floatUndoDisabled: floatUndo ? floatUndo.disabled : null,
+        floatRedoDisabled: floatRedo ? floatRedo.disabled : null,
+      }),
+      getCanvasStats: () => ({
+        pages: state.pages.length,
+        rendered: state.pages.filter((p) => p.rendered).length,
+        canvases: state.pages.reduce((n, p) => n + (p.pdfCanvas ? 1 : 0) + (p.overlay ? 1 : 0), 0),
+        liveCanvases: state.pages.filter((p) => p.wrapper && p.wrapper.querySelector('.live-layer')).length,
+        thumbBaseCacheSize: thumbBaseCache.size,
+        observersConnected: !!io && !!viewerRO,
+        dpr: computeDpr(state.zoom),
+        overlayWidth: getPage(1) && getPage(1).overlay ? getPage(1).overlay.width : 0,
+        zoom: state.zoom,
+      }),
+      getPageGeometry: (num) => {
+        const p = getPage(num);
+        if (!p || !p.wrapper) return null;
+        const r = p.wrapper.getBoundingClientRect();
+        const ov = p.overlay ? p.overlay.getBoundingClientRect() : null;
+        return {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          pdfWidth: p.pdfWidth,
+          pdfHeight: p.pdfHeight,
+          transform: p.wrapper.style.transform,
+          overlay: ov ? { left: ov.left, top: ov.top, width: ov.width, height: ov.height } : null,
+        };
+      },
+      getToolbarFit: () => {
+        const el = document.getElementById('toolbar');
+        const r = el.getBoundingClientRect();
+        const kids = Array.from(el.children).map((c) => {
+          const cr = c.getBoundingClientRect();
+          return { cls: c.className, left: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom, width: cr.width };
+        });
+        const brand = document.querySelector('.brand-name');
+        const label = document.querySelector('#toolbar .tool-btn span');
+        return {
+          clientWidth: el.clientWidth,
+          scrollWidth: el.scrollWidth,
+          rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height, width: r.width },
+          children: kids,
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          brandDisplay: brand ? getComputedStyle(brand).display : '',
+          toolLabelDisplay: label ? getComputedStyle(label).display : '',
+        };
+      },
+      setFullscreen: (flag) => requestAppFullscreen(flag),
+      isFullscreen: () => (window.api && window.api.isFullscreen ? window.api.isFullscreen() : Promise.resolve(false)),
+      getCursorStats: () => ({ key: cursorCache.key }),
+      exportBase64: async () => bytesToBase64(await buildExportBytes()),
+      getErrors: () => window.__APP_ERRORS.slice(),
+      getToolbarState: () => ({
+        exportDisabled: btnExport.disabled,
+        undoDisabled: btnUndo.disabled,
+        redoDisabled: btnRedo.disabled,
+        zoomDisabled: btnZoomIn.disabled,
+        zoomLabel: zoomLabel.textContent,
+        toolHint: toolHint.textContent,
+        pageIndicator: pageIndicator.textContent,
+        fileName: fileNameEl.textContent,
+        dirtyDot: !dirtyDot.hidden,
+        sidebarDisabled: btnSidebar.disabled,
+        shapeBarHidden: shapeBar.hidden,
+        fileKindHidden: fileKindEl.hidden,
+        fileKindText: fileKindEl.textContent,
+        addPageHidden: btnAddPage.hidden,
+        homeVisible: !document.body.classList.contains('has-document'),
+        settingsDisabled: btnToolSettings.disabled,
+        settingsOpen: state.settingsOpen,
+        settingsPanelHidden: settingsPanel.hidden,
+      }),
+    };
+
+    await refreshLibrary();
+    window.__APP_READY__ = true;
+  }
+
+  init();
+})();
