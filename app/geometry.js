@@ -1,7 +1,7 @@
 /*
  * Pure-ish geometry helpers shared by the renderer (and testable in Node):
  *   - scribble gesture detection
- *   - hand-drawn shape recognition (line, arrow, rectangle, ellipse,
+ *   - hand-drawn shape recognition (line, arrow, rectangle, circle,
  *     triangle, diamond, star)
  *   - rectangle hit testing for strokes
  *   - printable notebook paper generation (PDF bytes via pdf-lib)
@@ -10,7 +10,7 @@
   'use strict';
 
   const TAU = Math.PI * 2;
-  const ELLIPSE_SEGMENTS = 64;
+  const CIRCLE_SEGMENTS = 64;
   const A4 = { width: 595.28, height: 841.89 };
 
   // ---------------------------------------------------------------------
@@ -484,6 +484,52 @@
       cuspPairs++;
     }
     res.avgCuspCos = cuspPairs ? cuspSum / cuspPairs : 1;
+    // How concentrated each corner is: the smallest symmetric window around
+    // the turn, as a fraction of the shorter neighbouring good leg, within
+    // which half of the total leg-to-leg direction change has already
+    // happened. A real zigzag corner turns over a tiny fraction (≈0.02-0.06
+    // of the leg); the rounded top of a handwriting hump or a smooth wave
+    // spreads the turn over 0.14 or more of the neighbouring leg.
+    let turnFracSum = 0;
+    let turnFracPairs = 0;
+    for (let k = 1; k < res.goodLegs.length; k++) {
+      const a = res.goodLegs[k - 1];
+      const b = res.goodLegs[k];
+      if (a.i1 !== b.i0) continue;
+      const ti = a.i1;
+      const minLeg = Math.min(ti - a.i0, b.i1 - ti);
+      if (minLeg < 4) continue;
+      const ax = samples[ti].x - samples[a.i0].x;
+      const ay = samples[ti].y - samples[a.i0].y;
+      const bx = samples[b.i1].x - samples[ti].x;
+      const by = samples[b.i1].y - samples[ti].y;
+      const al = Math.hypot(ax, ay);
+      const bl = Math.hypot(bx, by);
+      if (al < 1e-6 || bl < 1e-6) continue;
+      const cosTotal = clamp((ax * bx + ay * by) / (al * bl), -1, 1);
+      const total = Math.acos(cosTotal);
+      if (total < 0.3) continue;
+      const cosHalf = Math.cos(total * 0.5);
+      const maxW = Math.max(1, Math.floor(minLeg * 0.5));
+      let half = maxW;
+      for (let w = 1; w <= maxW; w++) {
+        const ux = samples[ti].x - samples[ti - w].x;
+        const uy = samples[ti].y - samples[ti - w].y;
+        const vx = samples[ti + w].x - samples[ti].x;
+        const vy = samples[ti + w].y - samples[ti].y;
+        const ul = Math.hypot(ux, uy);
+        const vl = Math.hypot(vx, vy);
+        if (ul < 1e-6 || vl < 1e-6) continue;
+        const cosLocal = (ux * vx + uy * vy) / (ul * vl);
+        if (cosLocal <= cosHalf) {
+          half = w;
+          break;
+        }
+      }
+      turnFracSum += half / minLeg;
+      turnFracPairs++;
+    }
+    res.avgTurnFrac = turnFracPairs ? turnFracSum / turnFracPairs : 0.5;
     return res;
   }
 
@@ -556,12 +602,21 @@
     const straightRule = (s) => {
       if (s.goodLegs.length < 2) return false;
       if (s.avgGood < 0.8 || s.avgStraight < 0.88 || s.backForwards < 2.35) return false;
-      // With only two or three full legs, require sharp corners (turn of
-      // roughly 63° or more): a single smooth wave projected onto an oblique
-      // axis also produces three full-span legs, but bends gradually near
-      // its projection turning points (cosine ~0.7-1.0). Four or more full
-      // legs already prove repeated back-and-forth intent.
+      // A tiny wave (a couple of letter humps at normal zoom) is never an
+      // intentional crossing-out gesture.
+      if (s.span * viewScale < 20) return false;
+      // With fewer full legs, require sharp corners (turn of roughly 63° or
+      // more): a single smooth wave projected onto an oblique axis also
+      // produces full-span legs, but bends gradually. This cosine test alone
+      // is fooled by steep waves, hence the length-relative corner check
+      // below.
       if (s.goodLegs.length < 4 && s.avgCuspCos > 0.45) return false;
+      // Reject rounded humps and smooth waves at any leg count: a zigzag
+      // corner concentrates its turn into a tiny fraction of the leg. Loopy
+      // cursive letters whose turns are sharp still fail the straightness
+      // check (their "legs" are the curved sides of letters, not passes).
+      if (s.avgTurnFrac > 0.16) return false;
+      if (s.avgTurnFrac > 0.035 && s.avgStraight < 0.98) return false;
       if (s.goodRatio < 0.64) return false;
       if (s.goodLegs.length >= 3) return true;
       return s.legs.length >= 3 && s.span * viewScale >= 24;
@@ -579,7 +634,11 @@
         s.goodLegs.length >= 2 &&
         s.avgGood >= 0.72 &&
         s.backForwards >= 2.6 &&
-        s.spanRatio >= 0.45;
+        s.spanRatio >= 0.45 &&
+        // Most full-span passes of a real looped scribble are good legs; in
+        // cursive words a couple of long ascender/descender strokes can
+        // reach both extremes while the rest of the letters stay small.
+        s.goodRatio >= 0.25;
       return loopOk(xStats) || loopOk(yStats);
     };
     // Overlapping coils / cursive "e" scribbles: the pen loops round and round
@@ -594,6 +653,9 @@
       if (s.avgGood < 0.85 || s.avgStraight < 0.3 || s.avgStraight > 0.72) return false;
       if (s.backForwards < 3.2 || s.goodRatio < 0.64) return false;
       if (density < 2.3) return false;
+      // A coil swings sideways across a good part of the oscillation span
+      // between passes; cursive looped letters keep to a narrow band.
+      if (s.avgSwing < 0.5) return false;
       const swing = s.avgSwing * s.span;
       const overlap = swing / Math.max(s.avgTurnAdvance, s.span * 0.02);
       return overlap >= 1.35;
@@ -621,6 +683,7 @@
     out.axis = best.name;
     out.goodRatio = best.goodRatio;
     out.avgCuspCos = best.avgCuspCos;
+    out.avgTurnFrac = best.avgTurnFrac;
     out.legs = [xStats.legs.length, yStats.legs.length];
     out.kind = straightHits.length ? 'zigzag' : loop ? 'loops' : coilHits.length ? 'coil' : 'none';
     out.scribble = scribble;
@@ -738,15 +801,19 @@
   // Shape recognition
   // ---------------------------------------------------------------------
 
-  function buildEllipse(bb) {
+  function circleLoop(cx, cy, radius) {
     const pts = [];
-    const rx = bb.w / 2;
-    const ry = bb.h / 2;
-    for (let i = 0; i < ELLIPSE_SEGMENTS; i++) {
-      const a = (i / ELLIPSE_SEGMENTS) * TAU;
-      pts.push({ x: bb.cx + Math.cos(a) * rx, y: bb.cy + Math.sin(a) * ry });
+    for (let i = 0; i < CIRCLE_SEGMENTS; i++) {
+      const a = (i / CIRCLE_SEGMENTS) * TAU;
+      pts.push({ x: cx + Math.cos(a) * radius, y: cy + Math.sin(a) * radius });
     }
     return pts;
+  }
+
+  // A circle always fits inside its drag bounding box, so a diagonal drag of
+  // any proportion snaps to a true circle rather than a stretched ellipse.
+  function buildCircle(bb) {
+    return circleLoop(bb.cx, bb.cy, Math.max(1, Math.min(bb.w, bb.h) / 2));
   }
 
   function buildRect(bb) {
@@ -828,25 +895,189 @@
     };
   }
 
-  function simplifyClosed(points, tol) {
-    let pts = points.slice();
-    while (pts.length > 1 && dist(pts[0], pts[pts.length - 1]) < 1e-6) pts.pop();
-    if (pts.length < 4) return pts;
-    const c = centroidOf(pts);
-    let startIdx = 0;
-    let best = -1;
-    for (let i = 0; i < pts.length; i++) {
-      const d = distSq(pts[i].x, pts[i].y, c.x, c.y);
-      if (d > best) {
-        best = d;
-        startIdx = i;
+  function resampleClosedLoop(points, count) {
+    const ring = points.slice();
+    if (dist(ring[0], ring[ring.length - 1]) > 1e-6) {
+      ring.push({ x: ring[0].x, y: ring[0].y });
+    }
+    const cum = [0];
+    for (let i = 1; i < ring.length; i++) cum.push(cum[i - 1] + dist(ring[i - 1], ring[i]));
+    const total = cum[cum.length - 1];
+    if (!(total > 1e-6)) return ring.slice(0, count);
+    const out = [];
+    let j = 0;
+    for (let k = 0; k < count; k++) {
+      const target = (k / count) * total;
+      while (j < cum.length - 2 && cum[j + 1] < target) j++;
+      const span = cum[j + 1] - cum[j];
+      const f = span > 1e-9 ? (target - cum[j]) / span : 0;
+      out.push({
+        x: ring[j].x + (ring[j + 1].x - ring[j].x) * f,
+        y: ring[j].y + (ring[j + 1].y - ring[j].y) * f,
+      });
+    }
+    return out;
+  }
+
+  function smoothClosedLoop(points, passes) {
+    let pts = points;
+    const n = points.length;
+    for (let k = 0; k < passes; k++) {
+      const next = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const a = pts[(i - 1 + n) % n];
+        const b = pts[i];
+        const c = pts[(i + 1) % n];
+        next[i] = { x: (a.x + 2 * b.x + c.x) / 4, y: (a.y + 2 * b.y + c.y) / 4 };
+      }
+      pts = next;
+    }
+    return pts;
+  }
+
+  function distToSegment(px, py, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    let t = lenSq ? ((px - a.x) * dx + (py - a.y) * dy) / lenSq : 0;
+    t = clamp(t, 0, 1);
+    return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+  }
+
+  // How far the raw loop strays from the straight edges joining the detected
+  // corners, as a fraction of the loop's diagonal. A true polygon stays close
+  // to its edges; a circle that produced a few noise corners bulges far away.
+  function loopEdgeError(points, corners, diag) {
+    const k = corners.length;
+    if (k < 3 || diag < 1e-6) return { mean: 1, max: 1 };
+    let sum = 0;
+    let max = 0;
+    for (const p of points) {
+      let d = Infinity;
+      for (let i = 0; i < k; i++) {
+        d = Math.min(d, distToSegment(p.x, p.y, corners[i], corners[(i + 1) % k]));
+      }
+      sum += d;
+      if (d > max) max = d;
+    }
+    return { mean: sum / points.length / diag, max: max / diag };
+  }
+
+  // Find sharp direction changes around a closed loop. Resampling to equal
+  // arc-length steps and smoothing twice removes pen jitter while keeping real
+  // corners crisp. Each corner must turn the tangent by more than 45 degrees
+  // within roughly 10% of the loop, which smooth loop arcs never do.
+  function detectLoopCorners(points, diag) {
+    const N = 96;
+    const halfWin = 5;
+    const threshold = (45 * Math.PI) / 180;
+    const pts = smoothClosedLoop(resampleClosedLoop(points, N), 2);
+    const turns = new Array(N);
+    for (let i = 0; i < N; i++) {
+      const a = pts[(i - halfWin + N) % N];
+      const b = pts[i];
+      const c = pts[(i + halfWin) % N];
+      const ux = b.x - a.x;
+      const uy = b.y - a.y;
+      const vx = c.x - b.x;
+      const vy = c.y - b.y;
+      const lu = Math.hypot(ux, uy) || 1;
+      const lv = Math.hypot(vx, vy) || 1;
+      const cross = (ux * vy - uy * vx) / (lu * lv);
+      const dot = (ux * vx + uy * vy) / (lu * lv);
+      turns[i] = Math.atan2(cross, dot);
+    }
+    const peaks = [];
+    for (let i = 0; i < N; i++) {
+      const mag = Math.abs(turns[i]);
+      if (mag < threshold) continue;
+      let isMax = true;
+      for (let k = 1; k <= halfWin; k++) {
+        if (
+          Math.abs(turns[(i + k) % N]) > mag ||
+          Math.abs(turns[(i - k + N) % N]) >= mag
+        ) {
+          isMax = false;
+          break;
+        }
+      }
+      if (!isMax) continue;
+      const last = peaks[peaks.length - 1];
+      if (last != null && i - last <= halfWin) {
+        if (mag > Math.abs(turns[last])) peaks[peaks.length - 1] = i;
+      } else peaks.push(i);
+    }
+    if (peaks.length > 1) {
+      const first = peaks[0];
+      const last = peaks[peaks.length - 1];
+      if (N - last + first <= halfWin && Math.abs(turns[first]) > Math.abs(turns[last])) {
+        peaks.pop();
       }
     }
-    const rotated = pts.slice(startIdx).concat(pts.slice(0, startIdx));
-    rotated.push({ x: rotated[0].x, y: rotated[0].y });
-    const simp = simplify(rotated, tol);
-    simp.pop();
-    return simp;
+    // Two maxima on the same rounded corner belong to one corner.
+    const merged = [];
+    for (const i of peaks) {
+      const last = merged[merged.length - 1];
+      if (last == null) merged.push(i);
+      else if (i - last <= halfWin * 2) {
+        if (Math.abs(turns[i]) > Math.abs(turns[last])) merged[merged.length - 1] = i;
+      } else merged.push(i);
+    }
+    if (merged.length > 1) {
+      const first = merged[0];
+      const last = merged[merged.length - 1];
+      if (N - last + first <= halfWin * 2 && Math.abs(turns[first]) > Math.abs(turns[last])) {
+        merged.pop();
+      }
+    }
+    const corners = merged.map((i) => ({ x: pts[i].x, y: pts[i].y }));
+    const edge = loopEdgeError(points, corners, diag);
+    return { corners, edge };
+  }
+
+  function circleFit(points, bb) {
+    const rMean = (bb.w + bb.h) / 4;
+    let sum = 0;
+    let count = 0;
+    const angles = [];
+    for (const p of points) {
+      const dx = p.x - bb.cx;
+      const dy = p.y - bb.cy;
+      const r = Math.hypot(dx, dy);
+      if (r < 0.001) continue;
+      sum += r;
+      count++;
+      angles.push(Math.atan2(dy, dx));
+    }
+    const radius = count ? sum / count : rMean;
+    let sumSq = 0;
+    const covered = [0, 0, 0, 0];
+    for (const p of points) {
+      const dx = p.x - bb.cx;
+      const dy = p.y - bb.cy;
+      const r = Math.hypot(dx, dy);
+      if (r < 0.001) continue;
+      const d = r / Math.max(0.001, radius) - 1;
+      sumSq += d * d;
+      covered[(dx >= 0 ? 0 : 1) + (dy >= 0 ? 0 : 2)] = 1;
+    }
+    angles.sort((a, b) => a - b);
+    let gap = TAU;
+    if (angles.length > 1) {
+      gap = 0;
+      for (let i = 1; i < angles.length; i++) gap = Math.max(gap, angles[i] - angles[i - 1]);
+      gap = Math.max(gap, angles[0] + TAU - angles[angles.length - 1]);
+    }
+    const aspect = Math.max(bb.w, bb.h) / Math.max(0.001, Math.min(bb.w, bb.h));
+    return {
+      cx: bb.cx,
+      cy: bb.cy,
+      radius,
+      rms: Math.sqrt(sumSq / Math.max(1, points.length)),
+      gap,
+      aspect,
+      covered: covered.every(Boolean),
+    };
   }
 
   function radialProfile(points, center) {
@@ -915,26 +1146,6 @@
     return { peaks: merged.length, ratio };
   }
 
-  function ellipseResidual(points, bb) {
-    const rx = Math.max(bb.w / 2, 0.001);
-    const ry = Math.max(bb.h / 2, 0.001);
-    let sumSq = 0;
-    const covered = [0, 0, 0, 0];
-    for (const p of points) {
-      const nx = p.x - bb.cx;
-      const ny = p.y - bb.cy;
-      const r = Math.hypot(nx, ny);
-      if (r < 0.001) continue;
-      const theta = Math.atan2(ny, nx);
-      const re = (rx * ry) / Math.hypot(ry * Math.cos(theta), rx * Math.sin(theta));
-      const d = r / re - 1;
-      sumSq += d * d;
-      const qi = (nx >= 0 ? 0 : 1) + (ny >= 0 ? 0 : 2);
-      covered[qi] = 1;
-    }
-    return { rms: Math.sqrt(sumSq / Math.max(1, points.length)), covered: covered.every(Boolean) };
-  }
-
   function edgeAngleInfo(corners) {
     let axis = 0;
     let diag = 0;
@@ -953,7 +1164,7 @@
   /**
    * Recognise a hand-drawn shape.
    * @param {Array<{x:number,y:number}>} rawPoints page-space points
-   * @param {string} hint 'auto' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'triangle' | 'diamond' | 'star'
+   * @param {string} hint 'auto' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'diamond' | 'star'
    * @param {boolean} fill shade closed shapes
    * @returns {null | {shape:string, fill:boolean, fillPaths:Array, linePaths:Array}}
    *          null means "not a shape — keep the freehand stroke".
@@ -987,7 +1198,7 @@
     if (kind !== 'auto') {
       if (diag < 10) return null;
       if (kind === 'rect') return closedShape('rect', buildRect(bb), fill);
-      if (kind === 'ellipse') return closedShape('ellipse', buildEllipse(bb), fill);
+      if (kind === 'circle') return closedShape('circle', buildCircle(bb), fill);
       if (kind === 'triangle') return closedShape('triangle', buildTriangle(bb, false), fill);
       if (kind === 'diamond') return closedShape('diamond', buildDiamond(bb), fill);
       if (kind === 'star') return closedShape('star', buildStar(bb), fill);
@@ -1008,11 +1219,16 @@
     if (diag < 24) return null;
     if (chord > Math.max(0.3 * diag, 22)) return null;
 
-    // 3. Count corners on the simplified closed loop.
-    const corners = simplifyClosed(raw, Math.max(4, diag * 0.055));
+    // 3. Corners. A real polygon hugs the straight edges between its corners;
+    // a round loop that happens to pick up a few noise corners bulges away
+    // from them, so it is left for the circle check below.
+    const loop = detectLoopCorners(raw, diag);
+    const corners = loop.corners;
+    const sharp =
+      (corners.length === 3 || corners.length === 4) && loop.edge.mean <= 0.06;
 
     // Triangle
-    if (corners.length === 3) {
+    if (sharp && corners.length === 3) {
       // Work out whether the lone apex points up or down.
       const [a, b, c] = corners;
       const dab = dist(a, b);
@@ -1034,26 +1250,32 @@
     }
 
     // Four corners: rectangle or diamond.
-    if (corners.length === 4) {
+    if (sharp && corners.length === 4) {
       const info = edgeAngleInfo(corners);
       if (info.axis >= info.diag) return closedShape('rect', buildRect(bb), fill);
       return closedShape('diamond', buildDiamond(bb), fill);
     }
 
-    // 4. Star: evenly spread radial peaks with deep valleys.
-    if (corners.length >= 6) {
+    // 4. Circle: a round closed loop. Snap to a true circle fitted to the
+    // drawn path (not an ellipse); reject strongly oval loops instead of
+    // forcing them into a circle.
+    const fit = circleFit(raw, bb);
+    if (
+      fit.covered &&
+      fit.aspect <= 1.45 &&
+      fit.rms <= 0.17 &&
+      fit.gap <= (55 * Math.PI) / 180 &&
+      fit.radius >= 3
+    ) {
+      return closedShape('circle', circleLoop(fit.cx, fit.cy, fit.radius), fill);
+    }
+
+    // 5. Star: evenly spread radial peaks with deep valleys.
+    if (corners.length >= 4) {
       const center = centroidOf(raw);
       const peaks = countRadialPeaks(raw, center);
       if (peaks.peaks >= 4 && peaks.peaks <= 6 && peaks.ratio >= 1.5) {
         return closedShape('star', buildStar(bb), fill);
-      }
-    }
-
-    // 5. Ellipse: smooth closed loop matching the bounding ellipse.
-    if (corners.length >= 5) {
-      const res = ellipseResidual(raw, bb);
-      if (res.covered && res.rms <= 0.17 && bb.w > 12 && bb.h > 12) {
-        return closedShape('ellipse', buildEllipse(bb), fill);
       }
     }
     return null;
