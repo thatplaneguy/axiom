@@ -658,10 +658,26 @@ async function run(win) {
       active: toolBtn('fineliner').classList.contains('is-active'),
       penInactive: !toolBtn('pen').classList.contains('is-active'),
     };
-    const sw = document.querySelector('.swatch[data-color="#059669"]');
-    sw.click();
+    const slots = Array.from(document.querySelectorAll('#color-group .color-slot'));
+    out.slotCount = slots.length;
+    const slot2 = document.querySelector('#color-group .color-slot[data-slot="2"]');
+    slot2.click();
     out.swatchColor = window.__annotator.getState().colors.fineliner;
-    out.swatchActive = sw.classList.contains('is-active');
+    out.swatchActive = slot2.classList.contains('is-active');
+    // The native picker edits the selected slot; restore the default palette
+    // afterwards so later presentation-palette checks start from defaults.
+    const picker = document.querySelector('#color-input');
+    picker.value = '#0d9488';
+    picker.dispatchEvent(new Event('input', { bubbles: true }));
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+    out.pickerColor = window.__annotator.getState().colors.fineliner;
+    out.pickerSlotColor = slot2.style.getPropertyValue('--c').trim();
+    picker.value = '#dc2626';
+    picker.dispatchEvent(new Event('input', { bubbles: true }));
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#color-group .color-slot[data-slot="0"]').click();
+    out.restoredSlot0 = document.querySelector('#color-group .color-slot[data-slot="0"]').classList.contains('is-active');
+    out.stored = JSON.parse(localStorage.getItem('pdfAnnotator.floatPalette') || 'null');
 
     const slider = document.querySelector('#size-slider');
     slider.value = '4.5';
@@ -691,14 +707,28 @@ async function run(win) {
     return out;
   });
   record(
-    'tool buttons + colour swatches update state',
+    'tool buttons + 3 colour slots + native picker update state',
     uiCtl.fineliner.tool === 'fineliner' &&
       uiCtl.fineliner.pressed === 'true' &&
       uiCtl.fineliner.active &&
       uiCtl.fineliner.penInactive &&
-      uiCtl.swatchColor === '#059669' &&
-      uiCtl.swatchActive,
-    JSON.stringify({ fineliner: uiCtl.fineliner, color: uiCtl.swatchColor, active: uiCtl.swatchActive })
+      uiCtl.slotCount === 3 &&
+      uiCtl.swatchColor === '#dc2626' &&
+      uiCtl.swatchActive &&
+      uiCtl.pickerColor === '#0d9488' &&
+      uiCtl.pickerSlotColor === '#0d9488' &&
+      uiCtl.restoredSlot0 &&
+      !!uiCtl.stored &&
+      uiCtl.stored.colors.join(',') === '#111827,#1d4ed8,#dc2626',
+    JSON.stringify({
+      fineliner: uiCtl.fineliner,
+      slots: uiCtl.slotCount,
+      color: uiCtl.swatchColor,
+      active: uiCtl.swatchActive,
+      picker: uiCtl.pickerColor,
+      slot: uiCtl.pickerSlotColor,
+      stored: uiCtl.stored,
+    })
   );
   record(
     'size slider + keyboard shortcuts work',
@@ -5899,6 +5929,425 @@ async function run(win) {
       paletteAfterReload.pressed.join(',') === 'false,true,false' &&
       paletteAfterReload.pickerValue === '#0d9488',
     JSON.stringify({ before: paletteBeforeReload, ready: reloadPaletteReady, after: paletteAfterReload })
+  );
+
+  // 21e. Home library polish: last-opened stamps, sorting, folders, rename and
+  // the per-card three-dot menu. Uses the real DOM + IPC and cleans up after
+  // itself so the final home screenshot/state is unchanged.
+  await sleep(200);
+  const homeBase = await ev(async () => {
+    await window.__annotator.refreshLibrary();
+    await new Promise((r) => setTimeout(r, 120));
+    const res = await window.api.libraryList();
+    const cards = Array.from(document.querySelectorAll('#library-grid .lib-card'));
+    return {
+      itemIds: res.items.map((i) => i.id),
+      folderCount: Array.isArray(res.folders) ? res.folders.length : -1,
+      cardCount: cards.length,
+      titles: cards.map((c) => (c.querySelector('.lib-title') || {}).textContent || ''),
+      opened: cards.map((c) => (c.querySelector('.lib-opened') || {}).textContent || ''),
+      subtitle: document.querySelector('#home-sub').textContent,
+      sortValue: document.querySelector('#home-sort').value,
+    };
+  });
+  record(
+    'home cards show last-opened stamps and a count-only subtitle',
+    homeBase.folderCount === 0 &&
+      homeBase.cardCount === homeBase.itemIds.length &&
+      homeBase.cardCount >= 3 &&
+      homeBase.opened.every((t) => /^Last opened /.test(t)) &&
+      homeBase.subtitle === `${homeBase.itemIds.length} item${homeBase.itemIds.length === 1 ? '' : 's'} in your library`,
+    JSON.stringify({ ...homeBase, titles: homeBase.titles.length })
+  );
+
+  const sortRes = await ev(async () => {
+    const sel = document.querySelector('#home-sort');
+    const titlesNow = () =>
+      Array.from(document.querySelectorAll('#library-grid .lib-card .lib-title')).map((el) => el.textContent);
+    const set = async (v) => {
+      sel.value = v;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+      return titlesNow();
+    };
+    const asc = await set('name-asc');
+    const ascStored = localStorage.getItem('pdfAnnotator.homeSort');
+    const desc = await set('name-desc');
+    await set('opened-desc');
+    const options = Array.from(sel.options).map((o) => o.value);
+    return { asc, desc, ascStored, options };
+  });
+  const sortedAsc = sortRes.asc.slice().sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
+  record(
+    'home sort offers name / last opened / created (both directions), reorders cards and persists',
+    sortRes.options.join(',') ===
+      'opened-desc,opened-asc,created-desc,created-asc,name-asc,name-desc' &&
+      sortRes.asc.length === homeBase.cardCount &&
+      sortRes.asc.join('|') === sortedAsc.join('|') &&
+      sortRes.desc.join('|') === sortedAsc.slice().reverse().join('|') &&
+      sortRes.ascStored === 'name-asc',
+    JSON.stringify({ asc: sortRes.asc, desc: sortRes.desc, stored: sortRes.ascStored })
+  );
+
+  const renameDoc = await ev(async () => {
+    const waitFor = async (fn, ms = 3000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return null;
+    };
+    await window.__annotator.refreshLibrary();
+    await new Promise((r) => setTimeout(r, 80));
+    const first = document.querySelector('#library-grid .lib-card');
+    const id = first.dataset.id;
+    const oldTitle = first.querySelector('.lib-title').textContent;
+    const more = first.querySelector('.lib-more');
+    more.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const menu = first.querySelector('.lib-menu');
+    const menuOpened = !!menu && !menu.hidden && more.getAttribute('aria-expanded') === 'true';
+    const renameEntry = menu && menu.querySelector('.lib-rename');
+    renameEntry.click();
+    await new Promise((r) => setTimeout(r, 50));
+    const overlay = document.querySelector('#rename-overlay');
+    const dialogOpen = !overlay.hidden;
+    const input = document.querySelector('#rename-input');
+    let focused = false;
+    for (let i = 0; i < 20 && !focused; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      focused = document.activeElement === input;
+    }
+    const prefilled = input.value === oldTitle;
+    input.value = 'Renamed by Smoke';
+    document.querySelector('#rename-save').click();
+    const renamedTitle = await waitFor(() => {
+      const card = document.querySelector(`.lib-card[data-id="${id}"] .lib-title`);
+      return card && card.textContent === 'Renamed by Smoke' ? card.textContent : null;
+    });
+    // Restore the original title through the same menu so later checks see it.
+    const card = document.querySelector(`.lib-card[data-id="${id}"]`);
+    card.querySelector('.lib-more').click();
+    await new Promise((r) => setTimeout(r, 30));
+    card.querySelector('.lib-rename').click();
+    await new Promise((r) => setTimeout(r, 40));
+    document.querySelector('#rename-input').value = oldTitle;
+    document.querySelector('#rename-save').click();
+    const restoredTitle = await waitFor(() => {
+      const t = document.querySelector(`.lib-card[data-id="${id}"] .lib-title`);
+      return t && t.textContent === oldTitle ? t.textContent : null;
+    });
+    const lib = await window.api.libraryList();
+    const stored = lib.items.find((i) => i.id === id);
+    return { id, oldTitle, menuOpened, dialogOpen, focused, prefilled, renamedTitle, restoredTitle, storedTitle: stored && stored.title, cardHasDelete: !!card.querySelector('.lib-delete') };
+  });
+  record(
+    'per-card three-dot menu opens rename + remove; rename dialog saves and renames the library item',
+    renameDoc.menuOpened &&
+      renameDoc.dialogOpen &&
+      renameDoc.focused &&
+      renameDoc.prefilled &&
+      renameDoc.renamedTitle === 'Renamed by Smoke' &&
+      renameDoc.restoredTitle === renameDoc.oldTitle &&
+      renameDoc.storedTitle === renameDoc.oldTitle &&
+      renameDoc.cardHasDelete,
+    JSON.stringify(renameDoc)
+  );
+
+  const folderCreate = await ev(async () => {
+    const waitFor = async (fn, ms = 3000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return null;
+    };
+    document.querySelector('#btn-new-folder').click();
+    await new Promise((r) => setTimeout(r, 60));
+    const overlay = document.querySelector('#rename-overlay');
+    const dialogOpen = !overlay.hidden;
+    const input = document.querySelector('#rename-input');
+    const defaultName = input.value;
+    input.value = 'Course Notes';
+    document.querySelector('#rename-save').click();
+    const folderCard = await waitFor(() => document.querySelector('.folder-card'));
+    const res = await window.api.libraryList();
+    const folder = res.folders.find((f) => f.name === 'Course Notes');
+    return {
+      dialogOpen,
+      defaultName,
+      folderCardShown: !!folderCard && folderCard.textContent.includes('Course Notes'),
+      folderCount: res.folders.length,
+      color: folder ? folder.color : null,
+      countText: folderCard ? (folderCard.querySelector('.folder-count') || {}).textContent : '',
+      rowShown: !document.querySelector('#folder-row').hidden,
+    };
+  });
+  record(
+    'New folder button opens the rename dialog and creates a persistent folder card',
+    folderCreate.dialogOpen &&
+      /folder/i.test(folderCreate.defaultName) &&
+      folderCreate.folderCardShown &&
+      folderCreate.folderCount === 1 &&
+      /^#[0-9a-f]{6}$/.test(folderCreate.color || '') &&
+      folderCreate.countText === '0 items' &&
+      folderCreate.rowShown,
+    JSON.stringify(folderCreate)
+  );
+
+  const dragMove = await ev(async () => {
+    const waitFor = async (fn, ms = 4000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return null;
+    };
+    const fire = (el, type, dt) =>
+      el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const lib0 = await window.api.libraryList();
+    const folderId = lib0.folders.find((f) => f.name === 'Course Notes').id;
+    const cardA = document.querySelector('#library-grid .lib-card');
+    const idA = cardA.dataset.id;
+    const dt = new DataTransfer();
+    fire(cardA, 'dragstart', dt);
+    const fcard = document.querySelector('.folder-card');
+    fire(fcard, 'dragenter', dt);
+    fire(fcard, 'dragover', dt);
+    fire(fcard, 'drop', dt);
+    fire(cardA, 'dragend', dt);
+    const moved = await waitFor(async () => {
+      const r = await window.api.libraryList();
+      const it = r.items.find((i) => i.id === idA);
+      return it && it.folderId === folderId ? r : null;
+    });
+    await window.__annotator.refreshLibrary();
+    await new Promise((r) => setTimeout(r, 120));
+    const fcard2 = document.querySelector('.folder-card');
+    const countText = fcard2 ? (fcard2.querySelector('.folder-count') || {}).textContent : '';
+    const rootStillHasA = !!document.querySelector(`#library-grid .lib-card[data-id="${idA}"]`);
+
+    // Drag one root card onto another: both gather into a brand-new folder.
+    const rootCards = Array.from(document.querySelectorAll('#library-grid .lib-card'));
+    const idB = rootCards[0].dataset.id;
+    const idC = rootCards[1].dataset.id;
+    const dt2 = new DataTransfer();
+    fire(rootCards[0], 'dragstart', dt2);
+    fire(rootCards[1], 'dragenter', dt2);
+    fire(rootCards[1], 'dragover', dt2);
+    fire(rootCards[1], 'drop', dt2);
+    fire(rootCards[0], 'dragend', dt2);
+    const paired = await waitFor(async () => {
+      const r = await window.api.libraryList();
+      const nf = r.folders.find((f) => f.id !== folderId);
+      if (!nf) return null;
+      const ids = r.items.filter((i) => i.folderId === nf.id).map((i) => i.id).sort();
+      return ids.join(',') === [idB, idC].sort().join(',') ? { r, nf } : null;
+    });
+    await window.__annotator.refreshLibrary();
+    await new Promise((r) => setTimeout(r, 120));
+    const folderNames = Array.from(document.querySelectorAll('.folder-card .folder-name')).map((el) => el.textContent);
+    return {
+      idA,
+      folderId,
+      movedOk: !!moved,
+      countText,
+      rootStillHasA,
+      idB,
+      idC,
+      pairedOk: !!paired,
+      newFolderName: paired ? paired.nf.name : null,
+      newFolderColor: paired ? paired.nf.color : null,
+      folderCount: paired ? paired.r.folders.length : -1,
+      folderNames,
+      subtitle: document.querySelector('#home-sub').textContent,
+    };
+  });
+  record(
+    'dragging a card onto a folder files it; dragging card onto card creates a folder holding both; subtitle keeps total count',
+    dragMove.movedOk &&
+      dragMove.countText === '1 item' &&
+      dragMove.rootStillHasA === false &&
+      dragMove.pairedOk &&
+      dragMove.newFolderName === 'Folder' &&
+      /^#[0-9a-f]{6}$/.test(dragMove.newFolderColor || '') &&
+      dragMove.folderCount === 2 &&
+      dragMove.folderNames.join(',') === 'Course Notes,Folder' &&
+      dragMove.subtitle === `${homeBase.itemIds.length} items in your library`,
+    JSON.stringify(dragMove)
+  );
+
+  const folderMenus = await ev(async () => {
+    const waitFor = async (fn, ms = 4000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return null;
+    };
+    const rightClick = (el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 260 }));
+    const folderCardByName = (name) =>
+      Array.from(document.querySelectorAll('.folder-card')).find(
+        (c) => (c.querySelector('.folder-name') || {}).textContent === name
+      );
+
+    // Right-click -> menu -> rename.
+    let fc = folderCardByName('Course Notes');
+    rightClick(fc);
+    await new Promise((r) => setTimeout(r, 40));
+    const menu = document.querySelector('#context-menu');
+    const menuVisible = !menu.hidden && getComputedStyle(menu).display !== 'none';
+    const menuLabels = Array.from(menu.querySelectorAll('.ctx-item')).map((b) => b.textContent);
+    const colorCount = menu.querySelectorAll('.ctx-color').length;
+    menu.querySelector('.ctx-item').click();
+    await new Promise((r) => setTimeout(r, 60));
+    const renameOpen = !document.querySelector('#rename-overlay').hidden;
+    const input = document.querySelector('#rename-input');
+    const prefilled = input.value === 'Course Notes';
+    input.value = 'Renamed Folder';
+    document.querySelector('#rename-save').click();
+    const renamed = await waitFor(() => folderCardByName('Renamed Folder'));
+    const list1 = await window.api.libraryList();
+    const renamedFolder = list1.folders.find((f) => f.name === 'Renamed Folder');
+
+    // Right-click the renamed folder -> pick a new colour.
+    fc = folderCardByName('Renamed Folder');
+    rightClick(fc);
+    await new Promise((r) => setTimeout(r, 40));
+    const swatches = Array.from(document.querySelectorAll('#context-menu .ctx-color'));
+    const pick = swatches[2];
+    const pickedColor = pick.style.getPropertyValue('--c').trim();
+    pick.click();
+    const recolored = await waitFor(async () => {
+      const r = await window.api.libraryList();
+      const f = r.folders.find((x) => x.name === 'Renamed Folder');
+      return f && f.color === pickedColor ? f : null;
+    });
+    await window.__annotator.refreshLibrary();
+    await new Promise((r) => setTimeout(r, 80));
+    const fcNow = folderCardByName('Renamed Folder');
+    const cssColor = fcNow ? fcNow.style.getPropertyValue('--folder-color').trim() : '';
+
+    // Open the folder: breadcrumb + only its card; drop it on the Library
+    // crumb to move it back out, then return to the library root.
+    fcNow.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const crumb = document.querySelector('#folder-crumb');
+    const inFolder = {
+      crumbShown: !crumb.hidden && crumb.textContent.includes('Renamed Folder'),
+      cards: document.querySelectorAll('#library-grid .lib-card').length,
+      gridHidden: document.querySelector('#library-grid').hidden,
+    };
+    const insideCard = document.querySelector('#library-grid .lib-card');
+    const movedId = insideCard ? insideCard.dataset.id : null;
+    let crumbMoveOk = false;
+    if (insideCard) {
+      const dt = new DataTransfer();
+      const fire = (el, type) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(insideCard, 'dragstart');
+      const link = crumb.querySelector('.crumb-link');
+      fire(link, 'dragover');
+      fire(link, 'drop');
+      fire(insideCard, 'dragend');
+      crumbMoveOk = !!(await waitFor(async () => {
+        const r = await window.api.libraryList();
+        const it = r.items.find((i) => i.id === movedId);
+        return it && !it.folderId ? it : null;
+      }));
+      await window.__annotator.refreshLibrary();
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const emptyNote = document.querySelector('#library-grid .folder-empty');
+    crumb.querySelector('.crumb-link').click();
+    await new Promise((r) => setTimeout(r, 80));
+    const rootAfter = {
+      cardsVisible: document.querySelectorAll('#library-grid .lib-card').length,
+      crumbHidden: crumb.hidden,
+      nowAtRoot: !!document.querySelector(`#library-grid .lib-card[data-id="${movedId}"]`),
+    };
+
+    // Delete both folders through the right-click menu + confirm dialog; the
+    // documents inside come back to the library root rather than being lost.
+    const deleteFolderByName = async (name) => {
+      const target = folderCardByName(name);
+      if (!target) return false;
+      rightClick(target);
+      await new Promise((r) => setTimeout(r, 40));
+      const del = document.querySelector('#context-menu .ctx-item.danger');
+      if (!del) return false;
+      del.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const confirmOpen = window.__annotator.isConfirmOpen();
+      if (confirmOpen) window.__annotator.answerConfirm(true);
+      const gone = await waitFor(() => !folderCardByName(name));
+      return !!gone && confirmOpen;
+    };
+    const del1 = await deleteFolderByName('Renamed Folder');
+    const del2 = await deleteFolderByName('Folder');
+    await new Promise((r) => setTimeout(r, 150));
+    const finalLib = await window.api.libraryList();
+    const finalCards = document.querySelectorAll('#library-grid .lib-card').length;
+    return {
+      menuVisible,
+      menuLabels,
+      colorCount,
+      renameOpen,
+      prefilled,
+      renamedOk: !!renamed && !!renamedFolder,
+      pickedColor,
+      recoloredOk: !!recolored,
+      cssColor,
+      inFolder,
+      crumbMoveOk,
+      emptyNoteShown: !!emptyNote,
+      rootAfter,
+      del1,
+      del2,
+      finalFolderCount: finalLib.folders.length,
+      finalCards,
+      finalLibLen: finalLib.items.length,
+      allUnfiled: finalLib.items.every((i) => !i.folderId),
+      folderRowHidden: document.querySelector('#folder-row').hidden,
+    };
+  });
+  record(
+    'folder right-click menu: rename, recolour, breadcrumb navigation, drag out via Library crumb, delete keeps documents',
+    folderMenus.menuVisible &&
+      folderMenus.menuLabels.join('|').includes('Rename folder') &&
+      folderMenus.menuLabels.join('|').includes('Delete folder') &&
+      folderMenus.colorCount === 8 &&
+      folderMenus.renameOpen &&
+      folderMenus.prefilled &&
+      folderMenus.renamedOk &&
+      folderMenus.recoloredOk &&
+      folderMenus.cssColor === folderMenus.pickedColor &&
+      folderMenus.inFolder.crumbShown &&
+      folderMenus.inFolder.cards === 1 &&
+      folderMenus.inFolder.gridHidden === false &&
+      folderMenus.crumbMoveOk &&
+      folderMenus.emptyNoteShown &&
+      // One card was dragged out of the folder; the other two stay filed.
+      folderMenus.rootAfter.cardsVisible === homeBase.cardCount - 2 &&
+      folderMenus.rootAfter.crumbHidden &&
+      folderMenus.rootAfter.nowAtRoot &&
+      folderMenus.del1 &&
+      folderMenus.del2 &&
+      folderMenus.finalFolderCount === 0 &&
+      folderMenus.finalCards === folderMenus.finalLibLen &&
+      folderMenus.finalCards === homeBase.cardCount &&
+      folderMenus.allUnfiled &&
+      folderMenus.folderRowHidden,
+    JSON.stringify(folderMenus)
   );
 
   // 22. Final home screenshot + notebook dialog visual.

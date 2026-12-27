@@ -17,56 +17,15 @@ const HTML = `<!doctype html>
   svg { display: block; width: 1024px; height: 1024px; }
 </style></head><body>
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="bg" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#bfa8ff"/>
-      <stop offset="0.55" stop-color="#8b5cf6"/>
-      <stop offset="1" stop-color="#5a2fc4"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.26" cy="0.14" r="0.8">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.32"/>
-      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.07"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#ece6ff"/>
-    </linearGradient>
-    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ffd23f"/>
-      <stop offset="1" stop-color="#ffb020"/>
-    </linearGradient>
-    <filter id="card" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="30" stdDeviation="26" flood-color="#1c0f42" flood-opacity="0.38"/>
-    </filter>
-    <filter id="paperShadow" x="-30%" y="-30%" width="160%" height="170%">
-      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#2a1760" flood-opacity="0.35"/>
-    </filter>
-    <clipPath id="cardClip">
-      <rect x="112" y="104" width="800" height="800" rx="182"/>
-    </clipPath>
-  </defs>
-
-  <!-- macOS-style rounded tile with soft shadow and top-left glow -->
-  <g filter="url(#card)">
-    <rect x="112" y="104" width="800" height="800" rx="182" fill="url(#bg)"/>
+  <!-- Reading Room brand mark: flat navy tile with the white Axiom "A".
+       Matches the title-bar mark in the app (solid accent, hairline edge,
+       no gradients or glows). -->
+  <rect x="112" y="104" width="800" height="800" rx="184" fill="#003e74"/>
+  <rect x="117" y="109" width="790" height="790" rx="179" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="5"/>
+  <g transform="translate(512 504) scale(28) translate(-12 -11.7)" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3.4 4.2 20h3.7L12 10.6 16.1 20h3.7L12 3.4Z"/>
+    <path d="M8.3 15.1h7.4"/>
   </g>
-  <g clip-path="url(#cardClip)">
-    <rect x="112" y="104" width="800" height="800" fill="url(#glow)"/>
-  </g>
-  <rect x="117" y="109" width="790" height="790" rx="177" fill="none" stroke="#ffffff" stroke-opacity="0.20" stroke-width="5"/>
-
-  <!-- Subtle dot grid (Axiom "Dotted" paper) behind the mark -->
-  <g fill="#ffffff" fill-opacity="0.16">
-    <circle cx="212" cy="704" r="9"/><circle cx="276" cy="704" r="9"/><circle cx="212" cy="768" r="9"/><circle cx="276" cy="768" r="9"/>
-    <circle cx="812" cy="232" r="9"/><circle cx="748" cy="232" r="9"/><circle cx="812" cy="296" r="9"/><circle cx="748" cy="296" r="9"/>
-  </g>
-
-  <!-- Axiom "A" letterform with a warm crossbar -->
-  <g filter="url(#paperShadow)">
-    <path d="M338 770 L512 262 L686 770" fill="none" stroke="#ffffff" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
-  <path d="M408 584 H616" fill="none" stroke="url(#ink)" stroke-width="76" stroke-linecap="round"/>
 </svg>
 </body></html>`;
 

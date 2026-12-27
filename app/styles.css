@@ -729,48 +729,66 @@ body:not(.has-document) .status-keys {
   pointer-events: none;
 }
 
+/* Native colour picker: a small pill-shaped colour well that opens the system
+   colour panel. The input itself is visible and styled directly (no custom
+   rainbow-gradient swatch), matching the toolbar's flat hairline controls. */
 .swatch-custom {
-  display: grid;
-  place-items: center;
-  background: conic-gradient(from 0deg, #ef4444, #f59e0b, #facc15, #22c55e, #06b6d4, #8b5cf6, #ec4899, #ef4444);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: auto;
+  height: auto;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
   cursor: pointer;
+  transition: none;
+}
+
+.swatch-custom:hover {
+  transform: none;
 }
 
 .swatch-custom input[type="color"] {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: none;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.swatch-custom-inner {
-  width: 11px;
-  height: 11px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 32px;
+  height: 22px;
+  padding: 2px;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
   background: var(--paper-raised);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.swatch-custom input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.swatch-custom input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 999px;
+}
+
+.swatch-custom input[type="color"]:hover {
+  border-color: var(--accent);
+}
+
+.swatch-custom input[type="color"]:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.swatch-custom.is-disabled input[type="color"] {
+  opacity: 0.35;
   pointer-events: none;
-}
-
-.swatch-custom-inner svg {
-  width: 7px;
-  height: 7px;
-  color: var(--text);
-  transition: opacity 0.12s ease;
-}
-
-.swatch-custom.is-active .swatch-custom-inner {
-  background: var(--c);
-}
-
-.swatch-custom.is-active .swatch-custom-inner svg {
-  opacity: 0;
 }
 
 /* Size */
@@ -1202,6 +1220,11 @@ body.theme-dark .page:not(.is-rendered) {
   top: 0;
   left: 0;
   display: block;
+  /* Canvas backing stores are sized per zoom; CSS always stretches them to
+     the wrapper so a kept (stale) bitmap fills the page during a zoom gesture
+     instead of flashing blank or shrinking. */
+  width: 100%;
+  height: 100%;
 }
 
 .pdf-layer {
@@ -1325,6 +1348,213 @@ body.has-document #home {
   flex-wrap: wrap;
 }
 
+/* Folder breadcrumb + plain grey sort text control --------------------- */
+.home-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 26px;
+  margin: -14px 0 18px;
+}
+
+.folder-crumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.crumb-link {
+  margin-left: -8px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.crumb-link:hover {
+  color: var(--text);
+  background: var(--paper-sunken);
+}
+
+.crumb-link.is-drop-target {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.crumb-sep {
+  color: var(--text-faint);
+}
+
+.crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.crumb-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--folder-color, var(--accent));
+}
+
+.crumb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sort-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.sort-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sort-select {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 26px;
+  padding: 0 22px 0 5px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.sort-select:hover {
+  color: var(--text);
+  background: var(--paper-sunken);
+}
+
+.sort-select:focus-visible {
+  color: var(--text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.sort-select-wrap .select-chevron {
+  right: 5px;
+  width: 11px;
+  height: 11px;
+  color: var(--text-faint);
+}
+
+/* Folders ------------------------------------------------------------- */
+.folder-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  gap: 10px;
+  margin-bottom: 26px;
+}
+
+.folder-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--paper-raised);
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+}
+
+.folder-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: 0 1px 3px rgba(38, 35, 31, 0.08);
+}
+
+.folder-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.folder-card.is-drop-onto {
+  border-color: var(--folder-color, var(--accent));
+  background: color-mix(in srgb, var(--folder-color, var(--accent)) 10%, var(--paper-raised));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--folder-color, var(--accent)) 26%, transparent);
+}
+
+.folder-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-s);
+  color: var(--folder-color, var(--accent));
+  background: color-mix(in srgb, var(--folder-color, var(--accent)) 13%, transparent);
+}
+
+.folder-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.folder-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.folder-count {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.folder-empty {
+  grid-column: 1 / -1;
+  max-width: 560px;
+  margin: 4px 0 0;
+  padding: 26px 22px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-m);
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
 .library-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
@@ -1414,7 +1644,7 @@ body.theme-dark .lib-badge {
   background: rgba(31, 29, 26, 0.9);
 }
 
-.lib-delete {
+.lib-more {
   position: absolute;
   top: 8px;
   right: 8px;
@@ -1432,25 +1662,186 @@ body.theme-dark .lib-badge {
   transition: opacity 0.14s ease, transform 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
-body.theme-dark .lib-delete {
+body.theme-dark .lib-more {
   background: rgba(42, 39, 36, 0.95);
 }
 
-.lib-delete svg {
-  width: 14px;
-  height: 14px;
+.lib-more svg {
+  width: 15px;
+  height: 15px;
 }
 
-.lib-card:hover .lib-delete,
-.lib-card:focus-within .lib-delete {
+.lib-card:hover .lib-more,
+.lib-card:focus-within .lib-more,
+.lib-more[aria-expanded="true"] {
   opacity: 1;
   transform: scale(1);
 }
 
-.lib-delete:hover {
-  background: var(--danger);
-  border-color: var(--danger);
+.lib-more:hover,
+.lib-more[aria-expanded="true"] {
+  background: var(--paper-raised);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.lib-menu {
+  position: absolute;
+  top: 40px;
+  right: 6px;
+  z-index: 40;
+  min-width: 184px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--line);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.menu-item svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--text-dim);
+}
+
+.menu-item:hover {
+  background: var(--paper-sunken);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}
+
+.menu-item.danger svg {
+  color: currentColor;
+}
+
+.menu-item.danger:hover {
+  background: var(--danger-soft);
+}
+
+/* Folder right-click menu --------------------------------------------- */
+.context-menu {
+  position: fixed;
+  z-index: 260;
+  min-width: 190px;
+  padding: 6px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--line);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-item:hover {
+  background: var(--paper-sunken);
+}
+
+.ctx-item.danger {
+  color: var(--danger);
+}
+
+.ctx-item.danger:hover {
+  background: var(--danger-soft);
+}
+
+.ctx-label {
+  padding: 8px 9px 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.ctx-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 196px;
+  padding: 2px 9px 8px;
+}
+
+.ctx-color {
+  position: relative;
+  width: 21px;
+  height: 21px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: inset 0 0 0 1px rgba(38, 35, 31, 0.18);
   color: #fff;
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.ctx-color:hover {
+  transform: scale(1.12);
+}
+
+.ctx-color.is-active {
+  box-shadow: 0 0 0 2px var(--paper-raised), 0 0 0 3.5px var(--accent);
+}
+
+.ctx-color svg {
+  width: 11px;
+  height: 11px;
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+.lib-card.is-dragging {
+  opacity: 0.42;
+}
+
+.lib-card.is-drop-target .lib-thumb {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-pop), 0 0 0 2px var(--accent);
 }
 
 .lib-meta {
@@ -1488,6 +1879,16 @@ body.theme-dark .lib-delete {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
+  color: var(--text-faint);
+}
+
+.lib-opened {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
   color: var(--text-faint);
 }
 
@@ -1700,6 +2101,19 @@ body.theme-dark .lib-delete {
 
 .btn-danger:hover:not(:disabled) {
   filter: brightness(1.07);
+}
+
+.rename-card {
+  width: min(380px, 100%);
+}
+
+.rename-card .modal-title {
+  margin-bottom: 12px;
+}
+
+.rename-card .text-input {
+  margin-bottom: 18px;
+  font-size: 13.5px;
 }
 
 /* New notebook dialog */
@@ -2029,6 +2443,16 @@ body.theme-dark #toast.success {
     height: 20px;
   }
 
+  .color-group .swatch-custom {
+    width: auto;
+    height: auto;
+  }
+
+  .color-group .swatch-custom input[type="color"] {
+    width: 28px;
+    height: 20px;
+  }
+
   .size-preview {
     display: none;
   }
@@ -2183,6 +2607,16 @@ body.present-mode #pages.is-rotated {
 
 .float-colors .swatch {
   width: 20px;
+  height: 20px;
+}
+
+.float-colors .swatch-custom {
+  width: auto;
+  height: auto;
+}
+
+.float-colors .swatch-custom input[type="color"] {
+  width: 28px;
   height: 20px;
 }
 

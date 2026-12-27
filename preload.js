@@ -31,4 +31,8 @@ contextBridge.exposeInMainWorld('api', {
   libraryFindBySource: (sourcePath) => ipcRenderer.invoke('library:find-by-source', sourcePath),
   libraryUpdate: (payload) => ipcRenderer.invoke('library:update', payload),
   libraryDelete: (id) => ipcRenderer.invoke('library:delete', id),
+  libraryFolderCreate: (payload) => ipcRenderer.invoke('library:folder-create', payload),
+  libraryFolderUpdate: (payload) => ipcRenderer.invoke('library:folder-update', payload),
+  libraryFolderDelete: (id) => ipcRenderer.invoke('library:folder-delete', id),
+  libraryItemMove: (payload) => ipcRenderer.invoke('library:item-move', payload),
 });

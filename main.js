@@ -132,7 +132,25 @@ function readLibrary() {
     if (parsed && Array.isArray(parsed.items)) libraryCache = parsed;
   } catch (_) {}
   if (!libraryCache) libraryCache = { version: 1, items: [] };
+  // Normalise older libraries in place: folders + per-item folder/creation data.
+  if (!Array.isArray(libraryCache.folders)) libraryCache.folders = [];
+  for (const item of libraryCache.items) {
+    if (!item.folderId) item.folderId = null;
+    if (!item.createdAt) item.createdAt = item.lastOpenedAt || Date.now();
+    if (!item.lastOpenedAt) item.lastOpenedAt = item.createdAt;
+  }
   return libraryCache;
+}
+
+const FOLDER_COLORS = ['#003e74', '#8a5a2b', '#4f6b4a', '#7a3b3b', '#5b4a7a', '#3f6b73', '#8a7a2b', '#5c5c5c'];
+
+function normalizeFolderColor(color) {
+  if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color.trim())) return color.trim().toLowerCase();
+  return FOLDER_COLORS[0];
+}
+
+function newFolderId() {
+  return 'fld_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
 }
 
 function writeLibrary() {
@@ -252,7 +270,83 @@ function registerLibraryIpc() {
       .slice()
       .sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0))
       .map(withThumb);
-    return { items };
+    const folders = lib.folders
+      .slice()
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .map((f) => ({ ...f }));
+    return { items, folders };
+  });
+
+  // Library folders (flat, single level). Documents point at a folder through
+  // their folderId; documents without one live at the top level.
+  ipcMain.handle('library:folder-create', async (_event, payload) => {
+    try {
+      const p = payload || {};
+      const lib = readLibrary();
+      const name = String(p.name || 'New folder').trim().slice(0, 80) || 'New folder';
+      const folder = {
+        id: newFolderId(),
+        name,
+        color: normalizeFolderColor(p.color),
+        createdAt: Date.now(),
+      };
+      lib.folders.push(folder);
+      writeLibrary();
+      return { folder };
+    } catch (err) {
+      return { error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('library:folder-update', async (_event, payload) => {
+    try {
+      const p = payload || {};
+      if (!validId(p.id)) return { error: 'Unknown folder.' };
+      const lib = readLibrary();
+      const folder = lib.folders.find((f) => f.id === p.id);
+      if (!folder) return { error: 'That folder no longer exists.' };
+      if (typeof p.name === 'string') {
+        const name = p.name.trim().slice(0, 80);
+        if (name) folder.name = name;
+      }
+      if (typeof p.color === 'string') folder.color = normalizeFolderColor(p.color);
+      writeLibrary();
+      return { folder: { ...folder } };
+    } catch (err) {
+      return { error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('library:folder-delete', async (_event, id) => {
+    try {
+      if (!validId(id)) return { error: 'Unknown folder.' };
+      const lib = readLibrary();
+      lib.folders = lib.folders.filter((f) => f.id !== id);
+      for (const item of lib.items) {
+        if (item.folderId === id) item.folderId = null;
+      }
+      writeLibrary();
+      return { ok: true };
+    } catch (err) {
+      return { error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('library:item-move', async (_event, payload) => {
+    try {
+      const p = payload || {};
+      if (!validId(p.id)) return { error: 'Unknown item.' };
+      const lib = readLibrary();
+      const item = lib.items.find((it) => it.id === p.id);
+      if (!item) return { error: 'That item is no longer in your library.' };
+      const folderId = p.folderId == null ? null : String(p.folderId);
+      if (folderId && !lib.folders.some((f) => f.id === folderId)) return { error: 'That folder no longer exists.' };
+      item.folderId = folderId;
+      writeLibrary();
+      return { item: { ...item } };
+    } catch (err) {
+      return { error: err.message || String(err) };
+    }
   });
 
   ipcMain.handle('library:add', async (_event, payload) => {
@@ -304,6 +398,7 @@ function registerLibraryIpc() {
             : null,
         pageCount: Number(p.pageCount) || 0,
         sourcePath,
+        folderId: existing ? existing.folderId || null : null,
         createdAt: existing ? existing.createdAt || now : now,
         lastOpenedAt: now,
       };

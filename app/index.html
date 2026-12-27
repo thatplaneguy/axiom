@@ -78,19 +78,11 @@
         <span class="sep" aria-hidden="true"></span>
 
         <div class="group color-group" id="color-group" role="group" aria-label="Colours">
-          <button class="swatch" type="button" data-color="#111827" style="--c:#111827" title="Ink black" aria-label="Ink black"></button>
-          <button class="swatch" type="button" data-color="#1d4ed8" style="--c:#1d4ed8" title="Blue" aria-label="Blue"></button>
-          <button class="swatch" type="button" data-color="#dc2626" style="--c:#dc2626" title="Red" aria-label="Red"></button>
-          <button class="swatch" type="button" data-color="#059669" style="--c:#059669" title="Green" aria-label="Green"></button>
-          <button class="swatch" type="button" data-color="#f59e0b" style="--c:#f59e0b" title="Amber" aria-label="Amber"></button>
-          <button class="swatch" type="button" data-color="#facc15" style="--c:#facc15" title="Yellow" aria-label="Yellow"></button>
-          <button class="swatch" type="button" data-color="#7c3aed" style="--c:#7c3aed" title="Violet" aria-label="Violet"></button>
-          <button class="swatch" type="button" data-color="#db2777" style="--c:#db2777" title="Pink" aria-label="Pink"></button>
-          <label class="swatch swatch-custom" id="custom-swatch" title="Custom colour" style="--c:#111827">
-            <input type="color" id="color-input" value="#111827" aria-label="Custom colour">
-            <span class="swatch-custom-inner" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-            </span>
+          <button class="swatch color-slot is-active" type="button" data-slot="0" style="--c:#111827" title="Colour 1 — select, then pick a new colour with the picker" aria-label="Colour 1" aria-pressed="true"></button>
+          <button class="swatch color-slot" type="button" data-slot="1" style="--c:#1d4ed8" title="Colour 2 — select, then pick a new colour with the picker" aria-label="Colour 2" aria-pressed="false"></button>
+          <button class="swatch color-slot" type="button" data-slot="2" style="--c:#dc2626" title="Colour 3 — select, then pick a new colour with the picker" aria-label="Colour 3" aria-pressed="false"></button>
+          <label class="swatch swatch-custom" id="custom-swatch" title="Pick any colour for the selected swatch">
+            <input type="color" id="color-input" value="#111827" aria-label="Custom colour for the selected swatch">
           </label>
         </div>
 
@@ -276,6 +268,10 @@
               <p id="home-sub">Pick up where you left off, open a PDF, or start a fresh notebook.</p>
             </div>
             <div class="home-actions">
+              <button id="btn-new-folder" class="btn btn-ghost btn-lg" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg>
+                <span>New folder</span>
+              </button>
               <button id="btn-new-notebook" class="btn btn-ghost btn-lg" type="button">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
                 <span>New notebook</span>
@@ -286,6 +282,26 @@
               </button>
             </div>
           </header>
+
+          <div class="home-tools">
+            <nav id="folder-crumb" class="folder-crumb" aria-label="Folder" hidden></nav>
+            <label class="sort-control" for="home-sort">
+              <span class="sort-label">Sort</span>
+              <span class="select-wrap sort-select-wrap">
+                <select id="home-sort" class="sort-select" aria-label="Sort documents">
+                  <option value="opened-desc">Last opened · newest</option>
+                  <option value="opened-asc">Last opened · oldest</option>
+                  <option value="created-desc">Date created · newest</option>
+                  <option value="created-asc">Date created · oldest</option>
+                  <option value="name-asc">Name · A–Z</option>
+                  <option value="name-desc">Name · Z–A</option>
+                </select>
+                <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </span>
+            </label>
+          </div>
+
+          <div id="folder-row" class="folder-row" hidden></div>
 
           <div id="library-grid" class="library-grid" aria-live="polite"></div>
 
@@ -329,6 +345,19 @@
       </div>
     </div>
   </div>
+
+  <div id="rename-overlay" class="modal-overlay" hidden>
+    <div class="modal-card rename-card" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+      <h2 class="modal-title" id="rename-title">Rename</h2>
+      <input id="rename-input" class="text-input" type="text" maxlength="140" autocomplete="off" spellcheck="false">
+      <div class="modal-actions">
+        <button id="rename-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="rename-save" class="btn btn-primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="context-menu" class="context-menu" role="menu" hidden></div>
 
   <div id="notebook-overlay" class="modal-overlay" hidden>
     <div class="modal-card notebook-card" role="dialog" aria-modal="true" aria-labelledby="notebook-heading">
@@ -468,11 +497,8 @@
       <button class="swatch float-swatch" type="button" data-float-slot="0" style="--c:#111827" title="Colour 1 — select, then pick a new colour with the picker" aria-label="Colour 1" aria-pressed="true"></button>
       <button class="swatch float-swatch" type="button" data-float-slot="1" style="--c:#1d4ed8" title="Colour 2 — select, then pick a new colour with the picker" aria-label="Colour 2" aria-pressed="false"></button>
       <button class="swatch float-swatch" type="button" data-float-slot="2" style="--c:#dc2626" title="Colour 3 — select, then pick a new colour with the picker" aria-label="Colour 3" aria-pressed="false"></button>
-      <label class="swatch swatch-custom float-picker" id="float-custom-swatch" title="Pick any colour — replaces the selected swatch and is remembered" style="--c:#111827">
+      <label class="swatch swatch-custom float-picker" id="float-custom-swatch" title="Pick any colour — replaces the selected swatch and is remembered">
         <input type="color" id="float-color-input" value="#111827" aria-label="Pick a colour for the selected swatch">
-        <span class="swatch-custom-inner" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-        </span>
       </label>
     </div>
     <span class="float-sep" aria-hidden="true"></span>
