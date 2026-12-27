@@ -111,6 +111,17 @@
   const SETTINGS_KEY = 'pdfAnnotator.toolSettings';
   const FLOAT_PALETTE_KEY = 'pdfAnnotator.floatPalette';
   const DEFAULT_FLOAT_COLORS = ['#111827', '#1d4ed8', '#dc2626'];
+  // Presets offered in the in-app colour picker (the original ink palette).
+  const COLOR_PRESETS = [
+    { hex: '#111827', name: 'Ink' },
+    { hex: '#1d4ed8', name: 'Blue' },
+    { hex: '#dc2626', name: 'Red' },
+    { hex: '#059669', name: 'Green' },
+    { hex: '#f59e0b', name: 'Amber' },
+    { hex: '#facc15', name: 'Yellow' },
+    { hex: '#7c3aed', name: 'Violet' },
+    { hex: '#db2777', name: 'Pink' },
+  ];
   // Width reserved on the right of the rotated filmstrip for the rotated
   // presentation tool rail, so pages fit beside it and never hide under it.
   const PRESENT_RAIL_WIDTH = 68;
@@ -166,6 +177,16 @@
   const renameCancel = $('#rename-cancel');
   const renameSave = $('#rename-save');
   const contextMenu = $('#context-menu');
+  const colorPicker = $('#color-picker');
+  const cpTitle = $('#cp-title');
+  const cpPreview = $('#cp-preview');
+  const cpField = $('#cp-field');
+  const cpFieldThumb = $('#cp-field-thumb');
+  const cpHue = $('#cp-hue');
+  const cpHueThumb = $('#cp-hue-thumb');
+  const cpPresets = $('#cp-presets');
+  const cpHex = $('#cp-hex');
+  const cpDone = $('#cp-done');
   const loadingEl = $('#loading');
   const loadingText = $('#loading-text');
   const dropOverlay = $('#drop-overlay');
@@ -355,6 +376,12 @@
   let renameState = null;
   let dragItemId = null;
   let notebookCreateBusy = false;
+  // In-app colour picker runtime state (the hidden colour inputs remain the
+  // scriptable source of truth for tests and keyboard/automation hooks).
+  let colorPickerTrigger = null;
+  let pickerHex = '#111827';
+  let pickerHsv = { h: 0, s: 0, v: 0 };
+  let colorPickerDrag = null;
 
   // Notebook "scroll & hold at the end" page append gesture
   let notebookHoldTimer = 0;
@@ -662,8 +689,10 @@
     // The picker edits whichever slot is selected (shared with Rotate & Focus).
     const slotColor = normalizeHex(floatPalette.colors[floatPalette.slot] || active);
     customSwatch.style.setProperty('--c', slotColor);
+    customSwatch.title = `Custom colour for Colour ${floatPalette.slot + 1} (${slotColor})`;
     if (colorInput.value !== slotColor) colorInput.value = slotColor;
     syncFloatColorUI();
+    syncColorPickerFromSlot(slotColor);
   }
 
   // Presentation colours: three user-editable slots (the selected slot is the
@@ -695,7 +724,10 @@
       btn.title = `Colour ${i + 1} (${c}) — select, then pick a new colour with the picker`;
     }
     const slotColor = normalizeHex(floatPalette.colors[floatPalette.slot] || active);
-    if (floatCustomSwatch) floatCustomSwatch.style.setProperty('--c', slotColor);
+    if (floatCustomSwatch) {
+      floatCustomSwatch.style.setProperty('--c', slotColor);
+      floatCustomSwatch.title = `Custom colour for Colour ${floatPalette.slot + 1} (${slotColor})`;
+    }
     if (floatColorInput && floatColorInput.value !== slotColor) floatColorInput.value = slotColor;
   }
 
@@ -714,6 +746,314 @@
     saveFloatPalette();
     if (state.pdfDoc) setColor(c);
     syncColorUI();
+  }
+
+  // ---------------------------------------------------------------------
+  // In-app colour picker
+  // A compact, Reading-Room-styled popover anchored to the custom colour
+  // trigger: saturation/brightness field, hue rail, ink presets, hex field.
+  // ---------------------------------------------------------------------
+
+  function hexToHsv(hex) {
+    const { r, g, b } = hexToRgb01(hex);
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    let h = 0;
+    if (d > 1e-6) {
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
+    }
+    return { h, s: max <= 0 ? 0 : d / max, v: max };
+  }
+
+  function hsvToHex(h, s, v) {
+    h = ((h % 360) + 360) % 360;
+    s = clamp(s, 0, 1);
+    v = clamp(v, 0, 1);
+    const c = v * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = v - c;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (h < 60) {
+      r = c;
+      g = x;
+    } else if (h < 120) {
+      r = x;
+      g = c;
+    } else if (h < 180) {
+      g = c;
+      b = x;
+    } else if (h < 240) {
+      g = x;
+      b = c;
+    } else if (h < 300) {
+      r = x;
+      b = c;
+    } else {
+      r = c;
+      b = x;
+    }
+    const to = (n) => Math.round((n + m) * 255).toString(16).padStart(2, '0');
+    return `#${to(r)}${to(g)}${to(b)}`;
+  }
+
+  function parsePickerHex(raw, allowShort) {
+    const cleaned = String(raw || '').trim().replace(/^#/, '');
+    const six = /^[0-9a-f]{6}$/i.test(cleaned);
+    const three = allowShort && /^[0-9a-f]{3}$/i.test(cleaned);
+    if (!six && !three) return null;
+    return normalizeHex(`#${cleaned}`);
+  }
+
+  function colorPickerIsOpen() {
+    return !!(colorPicker && !colorPicker.hidden);
+  }
+
+  function renderColorPicker() {
+    if (!colorPicker) return;
+    const h = ((pickerHsv.h % 360) + 360) % 360;
+    const hueColor = `hsl(${h} 100% 50%)`;
+    if (cpField) cpField.style.backgroundColor = hueColor;
+    if (cpFieldThumb) {
+      cpFieldThumb.style.left = `${pickerHsv.s * 100}%`;
+      cpFieldThumb.style.top = `${(1 - pickerHsv.v) * 100}%`;
+      cpFieldThumb.style.backgroundColor = pickerHex;
+    }
+    if (cpHueThumb) {
+      cpHueThumb.style.left = `${(h / 360) * 100}%`;
+      cpHueThumb.style.backgroundColor = hueColor;
+    }
+    colorPicker.style.setProperty('--cp-color', pickerHex);
+    colorPicker.style.setProperty('--cp-hue-color', hueColor);
+    if (cpPreview) cpPreview.style.backgroundColor = pickerHex;
+    if (cpTitle) cpTitle.textContent = `Colour ${floatPalette.slot + 1}`;
+    if (cpField) cpField.setAttribute('aria-valuetext', pickerHex);
+    if (cpHue) cpHue.setAttribute('aria-valuenow', String(Math.round(h)));
+    if (cpHex && document.activeElement !== cpHex) cpHex.value = pickerHex;
+    if (cpPresets) {
+      for (const btn of cpPresets.querySelectorAll('.cp-preset')) {
+        const on = btn.dataset.hex === pickerHex;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    }
+  }
+
+  // Called from syncColorUI: follow slot/colour changes made elsewhere (slot
+  // click, scripted input event, palette reload) without losing the live hue
+  // while the user drags through greys or black in the picker itself.
+  function syncColorPickerFromSlot(slotColor) {
+    const hex = normalizeHex(slotColor);
+    if (hex !== pickerHex) {
+      pickerHex = hex;
+      pickerHsv = hexToHsv(hex);
+    }
+    if (colorPickerIsOpen()) renderColorPicker();
+  }
+
+  function positionColorPicker() {
+    if (!colorPicker || !colorPickerTrigger || colorPicker.hidden) return;
+    const r = colorPickerTrigger.getBoundingClientRect();
+    const pr = colorPicker.getBoundingClientRect();
+    const gap = 8;
+    const margin = 10;
+    let left;
+    let top;
+    if (colorPickerTrigger.closest('#float-bar')) {
+      // Presentation rail sits on the right edge: open toward the page.
+      left = r.left - pr.width - gap;
+      if (left < margin) left = r.right + gap;
+      top = r.top + r.height / 2 - pr.height / 2;
+    } else {
+      left = r.left;
+      top = r.bottom + gap;
+    }
+    left = clamp(left, margin, Math.max(margin, window.innerWidth - margin - pr.width));
+    top = clamp(top, margin, Math.max(margin, window.innerHeight - margin - pr.height));
+    colorPicker.style.left = `${Math.round(left)}px`;
+    colorPicker.style.top = `${Math.round(top)}px`;
+  }
+
+  function openColorPicker(trigger) {
+    if (!colorPicker || !trigger) return;
+    if (!state.pdfDoc || state.loading || state.exporting) return;
+    if (colorPickerTrigger && colorPickerTrigger !== trigger) {
+      colorPickerTrigger.classList.remove('is-open');
+      colorPickerTrigger.setAttribute('aria-expanded', 'false');
+    }
+    closeLibMenus();
+    closeFloatToolMenu();
+    setSettingsOpen(false);
+    colorPickerTrigger = trigger;
+    const slotColor = normalizeHex(floatPalette.colors[floatPalette.slot] || activeColor());
+    pickerHex = slotColor;
+    pickerHsv = hexToHsv(slotColor);
+    colorPicker.hidden = false;
+    trigger.classList.add('is-open');
+    trigger.setAttribute('aria-expanded', 'true');
+    renderColorPicker();
+    if (cpHex) cpHex.value = pickerHex;
+    positionColorPicker();
+    colorPicker.focus({ preventScroll: true });
+  }
+
+  function closeColorPicker(opts) {
+    if (!colorPicker || colorPicker.hidden) return;
+    const restoreFocus = !opts || opts.restoreFocus !== false;
+    colorPicker.hidden = true;
+    const trigger = colorPickerTrigger;
+    colorPickerTrigger = null;
+    colorPickerDrag = null;
+    if (trigger) {
+      trigger.classList.remove('is-open');
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && trigger.focus) trigger.focus({ preventScroll: true });
+    }
+    if (cpHex) cpHex.value = pickerHex;
+  }
+
+  function toggleColorPicker(trigger) {
+    if (!colorPicker) return;
+    if (colorPickerTrigger === trigger && !colorPicker.hidden) closeColorPicker();
+    else openColorPicker(trigger);
+  }
+
+  function applyPickerHex(hex) {
+    pickerHex = normalizeHex(hex);
+    pickerHsv = hexToHsv(pickerHex);
+    setFloatSlotColor(pickerHex);
+  }
+
+  function applyPickerHsv() {
+    pickerHex = hsvToHex(pickerHsv.h, pickerHsv.s, pickerHsv.v);
+    setFloatSlotColor(pickerHex);
+  }
+
+  function updatePickerFromPointer(e, kind) {
+    if (kind === 'field') {
+      if (!cpField) return;
+      const r = cpField.getBoundingClientRect();
+      pickerHsv.s = clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1);
+      pickerHsv.v = 1 - clamp((e.clientY - r.top) / Math.max(1, r.height), 0, 1);
+    } else {
+      if (!cpHue) return;
+      const r = cpHue.getBoundingClientRect();
+      pickerHsv.h = Math.min(359.999, clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1) * 360);
+    }
+    applyPickerHsv();
+  }
+
+  function bindColorSlider(el, kind) {
+    if (!el) return;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      el.focus({ preventScroll: true });
+      colorPickerDrag = { el, kind, pointerId: e.pointerId };
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      updatePickerFromPointer(e, kind);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!colorPickerDrag || colorPickerDrag.el !== el || colorPickerDrag.pointerId !== e.pointerId) return;
+      updatePickerFromPointer(e, kind);
+    });
+    const end = (e) => {
+      if (!colorPickerDrag || colorPickerDrag.el !== el || colorPickerDrag.pointerId !== e.pointerId) return;
+      colorPickerDrag = null;
+      try {
+        el.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('lostpointercapture', () => {
+      if (colorPickerDrag && colorPickerDrag.el === el) colorPickerDrag = null;
+    });
+    el.addEventListener('keydown', (e) => {
+      if (!colorPickerIsOpen()) return;
+      const step = e.shiftKey ? 0.1 : 0.02;
+      let handled = true;
+      if (kind === 'field') {
+        if (e.key === 'ArrowLeft') pickerHsv.s = clamp(pickerHsv.s - step, 0, 1);
+        else if (e.key === 'ArrowRight') pickerHsv.s = clamp(pickerHsv.s + step, 0, 1);
+        else if (e.key === 'ArrowUp') pickerHsv.v = clamp(pickerHsv.v + step, 0, 1);
+        else if (e.key === 'ArrowDown') pickerHsv.v = clamp(pickerHsv.v - step, 0, 1);
+        else handled = false;
+      } else {
+        const hstep = e.shiftKey ? 15 : 3;
+        if (e.key === 'ArrowLeft') pickerHsv.h = (pickerHsv.h - hstep + 360) % 360;
+        else if (e.key === 'ArrowRight') pickerHsv.h = (pickerHsv.h + hstep) % 360;
+        else handled = false;
+      }
+      if (!handled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applyPickerHsv();
+    });
+  }
+
+  function buildColorPicker() {
+    if (cpPresets) {
+      cpPresets.innerHTML = '';
+      for (const preset of COLOR_PRESETS) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cp-preset';
+        b.dataset.hex = preset.hex;
+        b.style.setProperty('--c', preset.hex);
+        b.title = `${preset.name} (${preset.hex})`;
+        b.setAttribute('aria-label', `${preset.name} (${preset.hex})`);
+        b.setAttribute('aria-pressed', 'false');
+        b.addEventListener('click', () => applyPickerHex(preset.hex));
+        cpPresets.appendChild(b);
+      }
+    }
+    bindColorSlider(cpField, 'field');
+    bindColorSlider(cpHue, 'hue');
+    if (cpHex) {
+      cpHex.addEventListener('input', () => {
+        // Apply live once a full 6-digit value is present; shorter values are
+        // simply left alone so typing or pasting stays predictable.
+        const hex = parsePickerHex(cpHex.value, false);
+        if (!hex) return;
+        pickerHex = hex;
+        pickerHsv = hexToHsv(hex);
+        setFloatSlotColor(hex);
+      });
+      cpHex.addEventListener('change', () => {
+        const hex = parsePickerHex(cpHex.value, true);
+        if (hex) {
+          pickerHex = hex;
+          pickerHsv = hexToHsv(hex);
+          setFloatSlotColor(hex);
+        }
+        cpHex.value = pickerHex;
+      });
+      cpHex.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const hex = parsePickerHex(cpHex.value, true);
+        if (hex) {
+          pickerHex = hex;
+          pickerHsv = hexToHsv(hex);
+          setFloatSlotColor(hex);
+          closeColorPicker();
+        } else {
+          cpHex.value = pickerHex;
+          cpHex.select();
+        }
+      });
+    }
+    if (cpDone) cpDone.addEventListener('click', () => closeColorPicker());
   }
 
   // On entering Rotate & Focus, make the selected presentation slot the
@@ -783,7 +1123,9 @@
 
   function toggleFloatToolMenu(tool) {
     if (!floatMenuFor(tool)) return;
-    floatMenuTool = floatMenuTool === tool ? null : tool;
+    const next = floatMenuTool === tool ? null : tool;
+    if (next) closeColorPicker({ restoreFocus: false });
+    floatMenuTool = next;
     syncFloatToolMenuUI();
   }
 
@@ -926,7 +1268,9 @@
   }
 
   function setSettingsOpen(open) {
-    state.settingsOpen = !!open && !!state.pdfDoc && !(state.loading || state.exporting);
+    const next = !!open && !!state.pdfDoc && !(state.loading || state.exporting);
+    if (next) closeColorPicker({ restoreFocus: false });
+    state.settingsOpen = next;
     syncSettingsUI();
   }
 
@@ -1047,7 +1391,9 @@
     for (const btn of toolButtons) btn.disabled = !controlsEnabled;
     for (const btn of colorSlotButtons) btn.disabled = !controlsEnabled;
     colorInput.disabled = !controlsEnabled;
+    customSwatch.disabled = !controlsEnabled;
     customSwatch.classList.toggle('is-disabled', !controlsEnabled);
+    if (!controlsEnabled) closeColorPicker({ restoreFocus: false });
     sizeSlider.disabled = !controlsEnabled;
 
     btnOpen.disabled = busy;
@@ -1075,7 +1421,10 @@
     if (floatFitPage) floatFitPage.disabled = !controlsEnabled;
     for (const btn of floatSwatchButtons) btn.disabled = !controlsEnabled;
     if (floatColorInput) floatColorInput.disabled = !controlsEnabled;
-    if (floatCustomSwatch) floatCustomSwatch.classList.toggle('is-disabled', !controlsEnabled);
+    if (floatCustomSwatch) {
+      floatCustomSwatch.disabled = !controlsEnabled;
+      floatCustomSwatch.classList.toggle('is-disabled', !controlsEnabled);
+    }
     if (floatExit) floatExit.disabled = false;
 
     syncShapeUI();
@@ -2978,6 +3327,7 @@
   async function enterPresentation() {
     if (!state.pdfDoc || state.loading || state.exporting) return false;
     if (state.presentation) return true;
+    closeColorPicker({ restoreFocus: false });
     const keepPage = state.currentPage || 1;
     const wasFullscreenView = state.fullscreenView;
     state.fullscreenView = false;
@@ -2994,6 +3344,7 @@
 
   async function exitPresentation() {
     if (!state.presentation) return;
+    closeColorPicker({ restoreFocus: false });
     const keepPage = state.currentPage || 1;
     state.presentation = false;
     state.rotate = 0;
@@ -3948,6 +4299,7 @@
 
   async function cleanupDocument() {
     if (confirmResolver) closeConfirm(false);
+    closeColorPicker({ restoreFocus: false });
     cancelNotebookHold();
     notebookAppending = false;
     if (live) finishLive(true);
@@ -5295,6 +5647,16 @@
       }
       return;
     }
+    if (colorPickerIsOpen()) {
+      if (key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeColorPicker();
+      }
+      // Keep tool shortcuts (E, F, H, [, ], …) out of the picker, especially
+      // while typing a hex value.
+      return;
+    }
     if (key === 'Escape' && ((contextMenu && !contextMenu.hidden) || $$('.lib-menu').some((m) => !m.hidden))) {
       e.preventDefault();
       closeLibMenus();
@@ -5426,6 +5788,7 @@
     }
     colorInput.addEventListener('input', () => setFloatSlotColor(colorInput.value));
     colorInput.addEventListener('change', () => setFloatSlotColor(colorInput.value));
+    customSwatch.addEventListener('click', () => toggleColorPicker(customSwatch));
     for (const btn of floatSwatchButtons) {
       btn.addEventListener('click', () => selectFloatSlot(btn.dataset.floatSlot));
     }
@@ -5433,6 +5796,30 @@
       floatColorInput.addEventListener('input', () => setFloatSlotColor(floatColorInput.value));
       floatColorInput.addEventListener('change', () => setFloatSlotColor(floatColorInput.value));
     }
+    if (floatCustomSwatch) {
+      floatCustomSwatch.addEventListener('click', () => toggleColorPicker(floatCustomSwatch));
+    }
+    buildColorPicker();
+    // Dismiss the colour picker on an outside click (its triggers toggle it
+    // themselves) or when the workspace moves beneath it.
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!colorPickerIsOpen()) return;
+        const t = e.target;
+        if (t && t.closest && (t.closest('#color-picker') || t.closest('#custom-swatch') || t.closest('#float-custom-swatch'))) {
+          return;
+        }
+        closeColorPicker({ restoreFocus: false });
+      },
+      true
+    );
+    const toolbarEl = colorGroup.closest('.toolbar');
+    if (toolbarEl) {
+      toolbarEl.addEventListener('scroll', () => closeColorPicker({ restoreFocus: false }), { passive: true });
+    }
+    window.addEventListener('resize', () => closeColorPicker({ restoreFocus: false }));
+    window.addEventListener('blur', () => closeColorPicker({ restoreFocus: false }));
 
     sizeSlider.addEventListener('input', () => setToolSize(sizeSlider.value));
 

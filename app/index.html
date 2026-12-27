@@ -81,9 +81,10 @@
           <button class="swatch color-slot is-active" type="button" data-slot="0" style="--c:#111827" title="Colour 1 — select, then pick a new colour with the picker" aria-label="Colour 1" aria-pressed="true"></button>
           <button class="swatch color-slot" type="button" data-slot="1" style="--c:#1d4ed8" title="Colour 2 — select, then pick a new colour with the picker" aria-label="Colour 2" aria-pressed="false"></button>
           <button class="swatch color-slot" type="button" data-slot="2" style="--c:#dc2626" title="Colour 3 — select, then pick a new colour with the picker" aria-label="Colour 3" aria-pressed="false"></button>
-          <label class="swatch swatch-custom" id="custom-swatch" title="Pick any colour for the selected swatch">
-            <input type="color" id="color-input" value="#111827" aria-label="Custom colour for the selected swatch">
-          </label>
+          <button class="swatch swatch-custom" id="custom-swatch" type="button" title="Custom colour for the selected swatch" aria-label="Custom colour for the selected swatch" aria-haspopup="dialog" aria-expanded="false">
+            <span class="picker-well" aria-hidden="true"></span>
+            <input type="color" id="color-input" value="#111827" tabindex="-1" aria-hidden="true" hidden>
+          </button>
         </div>
 
         <span class="sep" aria-hidden="true"></span>
@@ -359,6 +360,25 @@
 
   <div id="context-menu" class="context-menu" role="menu" hidden></div>
 
+  <div id="color-picker" class="color-picker" role="dialog" aria-label="Colour picker" tabindex="-1" hidden>
+    <div class="cp-head">
+      <span class="cp-title" id="cp-title">Colour 1</span>
+      <span class="cp-preview" id="cp-preview" aria-hidden="true"></span>
+    </div>
+    <div class="cp-field" id="cp-field" role="group" aria-label="Saturation and brightness — drag, or use the arrow keys" aria-valuetext="#111827" tabindex="0">
+      <span class="cp-field-thumb" id="cp-field-thumb" aria-hidden="true"></span>
+    </div>
+    <div class="cp-hue" id="cp-hue" role="slider" aria-label="Hue" aria-valuemin="0" aria-valuemax="359" aria-valuenow="0" tabindex="0">
+      <span class="cp-hue-thumb" id="cp-hue-thumb" aria-hidden="true"></span>
+    </div>
+    <div class="cp-label">Presets</div>
+    <div class="cp-presets" id="cp-presets" role="group" aria-label="Colour presets"></div>
+    <div class="cp-foot">
+      <input id="cp-hex" class="cp-hex" type="text" maxlength="7" value="#111827" spellcheck="false" autocomplete="off" aria-label="Hex colour">
+      <button id="cp-done" class="cp-done" type="button">Done</button>
+    </div>
+  </div>
+
   <div id="notebook-overlay" class="modal-overlay" hidden>
     <div class="modal-card notebook-card" role="dialog" aria-modal="true" aria-labelledby="notebook-heading">
       <h2 class="modal-title" id="notebook-heading">New notebook</h2>
@@ -497,9 +517,10 @@
       <button class="swatch float-swatch" type="button" data-float-slot="0" style="--c:#111827" title="Colour 1 — select, then pick a new colour with the picker" aria-label="Colour 1" aria-pressed="true"></button>
       <button class="swatch float-swatch" type="button" data-float-slot="1" style="--c:#1d4ed8" title="Colour 2 — select, then pick a new colour with the picker" aria-label="Colour 2" aria-pressed="false"></button>
       <button class="swatch float-swatch" type="button" data-float-slot="2" style="--c:#dc2626" title="Colour 3 — select, then pick a new colour with the picker" aria-label="Colour 3" aria-pressed="false"></button>
-      <label class="swatch swatch-custom float-picker" id="float-custom-swatch" title="Pick any colour — replaces the selected swatch and is remembered">
-        <input type="color" id="float-color-input" value="#111827" aria-label="Pick a colour for the selected swatch">
-      </label>
+      <button class="swatch swatch-custom float-picker" id="float-custom-swatch" type="button" title="Custom colour for the selected swatch" aria-label="Custom colour for the selected swatch" aria-haspopup="dialog" aria-expanded="false">
+        <span class="picker-well" aria-hidden="true"></span>
+        <input type="color" id="float-color-input" value="#111827" tabindex="-1" aria-hidden="true" hidden>
+      </button>
     </div>
     <span class="float-sep" aria-hidden="true"></span>
     <div class="float-group float-zoom" role="group" aria-label="Zoom">

@@ -730,6 +730,137 @@ async function run(win) {
       stored: uiCtl.stored,
     })
   );
+  // 2b-2. In-app colour picker popover (Reading-Room styled, replaces the
+  // system colour panel): opens from the custom-colour trigger, presets,
+  // hex entry and saturation/hue drags edit the selected slot, Escape closes
+  // and restores focus to the trigger.
+  const cp = await ev(async () => {
+    const out = {};
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pop = document.querySelector('#color-picker');
+    const trigger = document.querySelector('#custom-swatch');
+    trigger.click();
+    await wait(80);
+    const pr = pop.getBoundingClientRect();
+    out.open = {
+      hidden: pop.hidden,
+      focused: document.activeElement === pop,
+      title: document.querySelector('#cp-title').textContent,
+      presets: pop.querySelectorAll('.cp-preset').length,
+      hex: document.querySelector('#cp-hex').value,
+      within: pr.top >= 0 && pr.bottom <= window.innerHeight && pr.left >= 0 && pr.right <= window.innerWidth,
+      triggerExpanded: trigger.getAttribute('aria-expanded'),
+      triggerOpenClass: trigger.classList.contains('is-open'),
+    };
+    // A preset click recolours the selected slot immediately and keeps the
+    // popover open for further adjustments.
+    document.querySelector('.cp-preset[data-hex="#db2777"]').click();
+    await wait(50);
+    out.preset = {
+      hex: document.querySelector('#cp-hex').value,
+      slot0: document.querySelector('#color-group .color-slot[data-slot="0"]').style.getPropertyValue('--c').trim(),
+      ink: window.__annotator.getState().colors.pen,
+      stored: JSON.parse(localStorage.getItem('pdfAnnotator.floatPalette') || 'null'),
+      stillOpen: !pop.hidden,
+      activePreset: (document.querySelector('.cp-preset.is-active') || {}).dataset.hex || null,
+    };
+    // Hex entry commits on Enter and closes the popover.
+    const hex = document.querySelector('#cp-hex');
+    hex.focus();
+    hex.value = '#0d9488';
+    hex.dispatchEvent(new Event('input', { bubbles: true }));
+    hex.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await wait(50);
+    out.hexEnter = {
+      closed: pop.hidden,
+      ink: window.__annotator.getState().colors.pen,
+      slot0: document.querySelector('#color-group .color-slot[data-slot="0"]').style.getPropertyValue('--c').trim(),
+      focusOnTrigger: document.activeElement === trigger,
+    };
+    // Reopen: the saturation/brightness field and the hue rail respond to
+    // pointer drags; Escape then closes the popover and restores focus.
+    trigger.click();
+    await wait(80);
+    const field = document.querySelector('#cp-field');
+    const fr = field.getBoundingClientRect();
+    field.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: fr.left + fr.width * 0.7, clientY: fr.top + fr.height * 0.3, pointerId: 61, pointerType: 'mouse', button: 0 })
+    );
+    field.dispatchEvent(
+      new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: fr.left + fr.width * 0.75, clientY: fr.top + fr.height * 0.25, pointerId: 61, pointerType: 'mouse' })
+    );
+    field.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 61, pointerType: 'mouse' }));
+    const hue = document.querySelector('#cp-hue');
+    const hr = hue.getBoundingClientRect();
+    hue.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: hr.left + hr.width * 0.58, clientY: hr.top + hr.height / 2, pointerId: 62, pointerType: 'mouse', button: 0 })
+    );
+    hue.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 62, pointerType: 'mouse' }));
+    await wait(50);
+    out.drag = {
+      stillOpen: !pop.hidden,
+      hex: document.querySelector('#cp-hex').value,
+      ink: window.__annotator.getState().colors.pen,
+      hueNow: Number(hue.getAttribute('aria-valuenow')),
+    };
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await wait(50);
+    out.escape = {
+      closed: pop.hidden,
+      focusOnTrigger: document.activeElement === trigger,
+      expanded: trigger.getAttribute('aria-expanded'),
+      openClassGone: !trigger.classList.contains('is-open'),
+    };
+    // Restore the default palette so later presentation checks start clean.
+    const input = document.querySelector('#color-input');
+    input.value = '#111827';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(40);
+    out.restored = {
+      ink: window.__annotator.getState().colors.pen,
+      stored: JSON.parse(localStorage.getItem('pdfAnnotator.floatPalette') || 'null'),
+    };
+    return out;
+  });
+  record(
+    'in-app colour picker: opens from the custom trigger with 8 presets, preset/hex/saturation/hue edits recolour the selected slot, Enter and Escape close it',
+    cp.open.hidden === false &&
+      cp.open.focused === true &&
+      cp.open.title === 'Colour 1' &&
+      cp.open.presets === 8 &&
+      cp.open.hex === '#111827' &&
+      cp.open.within === true &&
+      cp.open.triggerExpanded === 'true' &&
+      cp.open.triggerOpenClass === true &&
+      cp.preset.hex === '#db2777' &&
+      cp.preset.slot0 === '#db2777' &&
+      cp.preset.ink === '#db2777' &&
+      cp.preset.stored &&
+      cp.preset.stored.colors &&
+      cp.preset.stored.colors[0] === '#db2777' &&
+      cp.preset.stillOpen === true &&
+      cp.preset.activePreset === '#db2777' &&
+      cp.hexEnter.closed === true &&
+      cp.hexEnter.ink === '#0d9488' &&
+      cp.hexEnter.slot0 === '#0d9488' &&
+      cp.hexEnter.focusOnTrigger === true &&
+      cp.drag.stillOpen === true &&
+      /^#[0-9a-f]{6}$/.test(cp.drag.hex) &&
+      cp.drag.hex !== '#0d9488' &&
+      cp.drag.ink === cp.drag.hex &&
+      Number.isInteger(cp.drag.hueNow) &&
+      cp.drag.hueNow >= 0 &&
+      cp.drag.hueNow < 360 &&
+      cp.escape.closed === true &&
+      cp.escape.focusOnTrigger === true &&
+      cp.escape.expanded === 'false' &&
+      cp.escape.openClassGone === true &&
+      cp.restored.ink === '#111827' &&
+      cp.restored.stored &&
+      cp.restored.stored.colors.join(',') === '#111827,#1d4ed8,#dc2626',
+    JSON.stringify(cp)
+  );
   record(
     'size slider + keyboard shortcuts work',
     uiCtl.fineSize === 4.5 &&
