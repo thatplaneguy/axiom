@@ -6481,6 +6481,980 @@ async function run(win) {
     JSON.stringify(folderMenus)
   );
 
+  // 21f. Nested folders (create inside, legacy tree), Finder folder import with
+  // nested folders + PDFs, folder move/cycle guards and subtree deletion.
+  const importFixtureRoot = path.join(ARTIFACT_DIR, 'folder-import-fixture');
+  const fixtureBytes = Buffer.from(await makeTestPdf());
+  fs.rmSync(importFixtureRoot, { recursive: true, force: true });
+  fs.mkdirSync(path.join(importFixtureRoot, 'Course A', 'Topic 1'), { recursive: true });
+  fs.mkdirSync(path.join(importFixtureRoot, 'Course A', 'Topic 2'), { recursive: true });
+  fs.mkdirSync(path.join(importFixtureRoot, 'Empty Folder'), { recursive: true });
+  for (const rel of ['root.pdf', 'Course A/course.pdf', 'Course A/Topic 1/t1.pdf', 'Course A/Topic 2/t2.pdf']) {
+    fs.writeFileSync(path.join(importFixtureRoot, rel), fixtureBytes);
+  }
+  fs.writeFileSync(path.join(importFixtureRoot, 'notes.txt'), 'not a pdf');
+  fs.writeFileSync(path.join(importFixtureRoot, 'Course A', '.DS_Store'), 'ignored');
+  try {
+    fs.symlinkSync(path.join(importFixtureRoot, 'Course A'), path.join(importFixtureRoot, 'Link to Course A'));
+  } catch (_) {}
+  const importRootName = path.basename(importFixtureRoot);
+
+  const folderImport = await ev(
+    async (fixturePath, rootName) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, ms = 5000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < ms) {
+          const v = await fn();
+          if (v) return v;
+          await wait(50);
+        }
+        return null;
+      };
+      const scan = await window.api.scanFolder(fixturePath);
+      const stats1 = await window.__annotator.importFolderPath(fixturePath);
+      const lib1 = await window.api.libraryList();
+      const rootFolder = lib1.folders.find((f) => f.name === rootName);
+      const course = lib1.folders.find((f) => f.name === 'Course A');
+      const t1 = lib1.folders.find((f) => f.name === 'Topic 1');
+      const t2 = lib1.folders.find((f) => f.name === 'Topic 2');
+      const empty = lib1.folders.find((f) => f.name === 'Empty Folder');
+      const imports = lib1.items.filter((i) => ['root', 'course', 't1', 't2'].includes(i.title));
+      const folderNameOf = (title) => {
+        const it = imports.find((i) => i.title === title);
+        const f = it && lib1.folders.find((x) => x.id === it.folderId);
+        return f ? f.name : null;
+      };
+      const treeOk =
+        !!rootFolder && !!course && !!t1 && !!t2 && !!empty &&
+        rootFolder.parentId === null &&
+        course.parentId === rootFolder.id &&
+        t1.parentId === course.id &&
+        t2.parentId === course.id &&
+        empty.parentId === rootFolder.id &&
+        folderNameOf('root') === rootName &&
+        folderNameOf('course') === 'Course A' &&
+        folderNameOf('t1') === 'Topic 1' &&
+        folderNameOf('t2') === 'Topic 2' &&
+        imports.length === 4;
+      const stats2 = await window.__annotator.importFolderPath(fixturePath);
+
+      // Nested breadcrumb navigation + creating a folder inside a folder.
+      await window.__annotator.refreshLibrary();
+      await wait(120);
+      const folderCardNamed = (name) =>
+        Array.from(document.querySelectorAll('.folder-card')).find(
+          (c) => (c.querySelector('.folder-name') || {}).textContent === name
+        );
+      const rootCard = folderCardNamed(rootName);
+      const rootText = rootCard ? rootCard.textContent.replace(/\s+/g, ' ').trim() : '';
+      if (rootCard) rootCard.click();
+      await wait(100);
+      const lvl1Folders = Array.from(document.querySelectorAll('.folder-card .folder-name')).map((e) => e.textContent).sort();
+      const lvl1Cards = document.querySelectorAll('#library-grid .lib-card').length;
+      const crumb1 = Array.from(document.querySelectorAll('#folder-crumb .crumb-link, #folder-crumb .crumb-current')).map((e) => e.textContent.trim()).join('/');
+      const courseCard = folderCardNamed('Course A');
+      const courseText = courseCard ? courseCard.textContent.replace(/\s+/g, ' ').trim() : '';
+      if (courseCard) courseCard.click();
+      await wait(100);
+      const lvl2Folders = Array.from(document.querySelectorAll('.folder-card .folder-name')).map((e) => e.textContent).sort();
+      const lvl2Cards = Array.from(document.querySelectorAll('#library-grid .lib-card .lib-title')).map((e) => e.textContent);
+      const crumb2 = Array.from(document.querySelectorAll('#folder-crumb .crumb-link, #folder-crumb .crumb-current')).map((e) => e.textContent.trim()).join('/');
+      const topic1Card = folderCardNamed('Topic 1');
+      if (topic1Card) topic1Card.click();
+      await wait(100);
+      const lvl3Cards = Array.from(document.querySelectorAll('#library-grid .lib-card .lib-title')).map((e) => e.textContent);
+      const crumb3 = Array.from(document.querySelectorAll('#folder-crumb .crumb-link, #folder-crumb .crumb-current')).map((e) => e.textContent.trim()).join('/');
+
+      // Back up to Course A via its breadcrumb and create a nested folder with the button.
+      const courseCrumb = Array.from(document.querySelectorAll('#folder-crumb .crumb-link')).find((b) => b.textContent.trim() === 'Course A');
+      if (courseCrumb) courseCrumb.click();
+      await wait(100);
+      document.querySelector('#btn-new-folder').click();
+      await wait(80);
+      const renameOpen = !document.querySelector('#rename-overlay').hidden;
+      const renameTitle = document.querySelector('#rename-title').textContent;
+      const renameInput = document.querySelector('#rename-input');
+      const defaultName = renameInput.value;
+      renameInput.value = 'Topic 3';
+      document.querySelector('#rename-save').click();
+      const addedCard = await waitFor(() => folderCardNamed('Topic 3'));
+      const libAfterAdd = await window.api.libraryList();
+      const topic3 = libAfterAdd.folders.find((f) => f.name === 'Topic 3');
+      const libCrumb = document.querySelector('#folder-crumb .crumb-link');
+      if (libCrumb) libCrumb.click();
+      await wait(100);
+      return {
+        scan: scan ? { count: scan.count, rootFolders: scan.root.folders.map((f) => f.name), rootFiles: scan.root.files.map((f) => f.name) } : null,
+        stats1,
+        stats2,
+        treeOk,
+        rootFolderId: rootFolder && rootFolder.id,
+        rootText,
+        lvl1Folders,
+        lvl1Cards,
+        crumb1,
+        courseText,
+        lvl2Folders,
+        lvl2Cards,
+        crumb2,
+        lvl3Cards,
+        crumb3,
+        renameOpen,
+        renameTitle,
+        defaultName,
+        addedCard: !!addedCard,
+        topic3Parent: topic3 ? topic3.parentId : null,
+        courseId: course && course.id,
+        backAtRoot: document.querySelector('#folder-crumb').hidden,
+      };
+    },
+    importFixtureRoot,
+    importRootName
+  );
+  record(
+    'Finder folder import: scanFolder walks nested folders + PDFs only (skips dotfiles, text files and links)',
+    !!folderImport.scan &&
+      folderImport.scan.count === 4 &&
+      folderImport.scan.rootFolders.sort().join('|') === 'Course A|Empty Folder' &&
+      folderImport.scan.rootFiles.join('|') === 'root.pdf',
+    JSON.stringify(folderImport.scan)
+  );
+  record(
+    'folder import recreates the nested folder tree and files each PDF in its folder, and re-import merges instead of duplicating',
+    folderImport.stats1 &&
+      folderImport.stats1.added === 4 &&
+      folderImport.stats1.folders === 5 &&
+      folderImport.stats1.existing === 0 &&
+      folderImport.stats1.skipped === 0 &&
+      folderImport.treeOk &&
+      folderImport.stats2 &&
+      folderImport.stats2.added === 0 &&
+      folderImport.stats2.folders === 0 &&
+      folderImport.stats2.existing === 4,
+    JSON.stringify({ s1: folderImport.stats1, s2: folderImport.stats2, treeOk: folderImport.treeOk })
+  );
+  record(
+    'nested folders show child folders, item counts and deep breadcrumb chains; New folder inside creates a subfolder',
+    folderImport.lvl1Folders.join('|') === 'Course A|Empty Folder' &&
+      folderImport.lvl1Cards === 1 &&
+      /1 item · 2 folders/.test(folderImport.rootText) &&
+      folderImport.crumb1 === 'Library/folder-import-fixture' &&
+      folderImport.lvl2Folders.join('|') === 'Topic 1|Topic 2' &&
+      folderImport.lvl2Cards.join('|') === 'course' &&
+      /1 item · 2 folders/.test(folderImport.courseText) &&
+      folderImport.crumb2 === 'Library/folder-import-fixture/Course A' &&
+      folderImport.lvl3Cards.join('|') === 't1' &&
+      folderImport.crumb3 === 'Library/folder-import-fixture/Course A/Topic 1' &&
+      folderImport.renameOpen &&
+      folderImport.renameTitle === 'New folder inside' &&
+      /New folder/.test(folderImport.defaultName) &&
+      folderImport.addedCard &&
+      folderImport.topic3Parent === folderImport.courseId &&
+      folderImport.backAtRoot,
+    JSON.stringify(folderImport)
+  );
+
+  const nestedMove = await ev(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 4000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await wait(50);
+      }
+      return null;
+    };
+    const folderCardNamed = (name) =>
+      Array.from(document.querySelectorAll('.folder-card')).find(
+        (c) => (c.querySelector('.folder-name') || {}).textContent === name
+      );
+    const fire = (el, type, dt) =>
+      el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    await window.__annotator.refreshLibrary();
+    await wait(100);
+    const rootCard = Array.from(document.querySelectorAll('.folder-card')).find(
+      (c) => /^folder-import-fixture/.test((c.querySelector('.folder-name') || {}).textContent || '')
+    );
+    rootCard.click();
+    await wait(80);
+    let courseCard = folderCardNamed('Course A');
+    courseCard.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 250 }));
+    await wait(40);
+    const labels = Array.from(document.querySelectorAll('#context-menu .ctx-item')).map((b) => b.textContent);
+    const moveUp = Array.from(document.querySelectorAll('#context-menu .ctx-item')).find((b) => /Move up one level/.test(b.textContent));
+    if (!moveUp) return { labels, moved: false };
+    moveUp.click();
+    const moved = await waitFor(async () => {
+      const r = await window.api.libraryList();
+      const f = r.folders.find((x) => x.name === 'Course A');
+      return f && f.parentId === null ? f : null;
+    });
+    await window.__annotator.refreshLibrary();
+    await wait(100);
+    const insideAfterOut = Array.from(document.querySelectorAll('.folder-card .folder-name')).map((e) => e.textContent);
+    const libCrumb = document.querySelector('#folder-crumb .crumb-link');
+    if (libCrumb) libCrumb.click();
+    await wait(100);
+    const rootNames = Array.from(document.querySelectorAll('.folder-card .folder-name')).map((e) => e.textContent).sort();
+    const cCard = folderCardNamed('Course A');
+    const pCard = Array.from(document.querySelectorAll('.folder-card')).find(
+      (c) => /^folder-import-fixture/.test((c.querySelector('.folder-name') || {}).textContent || '')
+    );
+    const dt = new DataTransfer();
+    fire(cCard, 'dragstart', dt);
+    fire(pCard, 'dragenter', dt);
+    fire(pCard, 'dragover', dt);
+    fire(pCard, 'drop', dt);
+    fire(cCard, 'dragend', dt);
+    const movedBack = await waitFor(async () => {
+      const r = await window.api.libraryList();
+      const f = r.folders.find((x) => x.name === 'Course A');
+      const p = r.folders.find((x) => x.name === 'folder-import-fixture');
+      return f && p && f.parentId === p.id ? f : null;
+    });
+    await window.__annotator.refreshLibrary();
+    await wait(100);
+    const cycle = await (async () => {
+      const r = await window.api.libraryList();
+      const root = r.folders.find((f) => f.name === 'folder-import-fixture');
+      const t1 = r.folders.find((f) => f.name === 'Topic 1');
+      const res = await window.api.libraryFolderUpdate({ id: root.id, parentId: t1.id });
+      const res2 = await window.api.libraryFolderUpdate({ id: root.id, parentId: root.id });
+      return { descendantErr: !!(res && res.error), selfErr: !!(res2 && res2.error) };
+    })();
+    const deleteRes = await (async () => {
+      const r = await window.api.libraryList();
+      const root = r.folders.find((f) => f.name === 'folder-import-fixture');
+      const del = await window.api.libraryFolderDelete(root.id);
+      const after = await window.api.libraryList();
+      const imported = after.items.filter((i) => ['root', 'course', 't1', 't2'].includes(i.title));
+      const unfiled = imported.length === 4 && imported.every((i) => !i.folderId);
+      for (const it of imported) await window.api.libraryDelete(it.id);
+      await window.__annotator.refreshLibrary();
+      await wait(100);
+      const fin = await window.api.libraryList();
+      return {
+        delOk: !!(del && del.ok),
+        unfiled,
+        foldersGone: !fin.folders.some((f) => ['folder-import-fixture', 'Course A', 'Topic 1', 'Topic 2', 'Topic 3', 'Empty Folder'].some((n) => f.name === n || f.name.startsWith('folder-import-fixture'))),
+        itemsGone: !fin.items.some((i) => ['root', 'course', 't1', 't2'].includes(i.title)),
+        foldersLeft: fin.folders.length,
+      };
+    })();
+    return { labels, moved: !!moved, insideAfterOut, rootNames, movedBack: !!movedBack, cycle, deleteRes };
+  });
+  record(
+    'nested folders: Move up one level, drag back onto a folder, cycle rejection, and subtree delete unfiles documents',
+    nestedMove.labels.includes('New folder inside') &&
+      nestedMove.labels.includes('Move up one level') &&
+      nestedMove.moved &&
+      nestedMove.insideAfterOut.join('|') === 'Empty Folder' &&
+      nestedMove.rootNames.join('|') === 'Course A|folder-import-fixture' &&
+      nestedMove.movedBack &&
+      nestedMove.cycle.descendantErr &&
+      nestedMove.cycle.selfErr &&
+      nestedMove.deleteRes.delOk &&
+      nestedMove.deleteRes.unfiled &&
+      nestedMove.deleteRes.foldersGone &&
+      nestedMove.deleteRes.itemsGone &&
+      nestedMove.deleteRes.foldersLeft === 0,
+    JSON.stringify(nestedMove)
+  );
+  fs.rmSync(importFixtureRoot, { recursive: true, force: true });
+
+  // 21g. Full-text search (⌘F): cached page text, phrase matches, highlights
+  // clipped to the page (including a rotated page), navigation and Escape.
+  const generatedPdfB64 = fixtureBytes.toString('base64');
+  const searchRes = await ev(async (b64) => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 8000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await wait(40);
+      }
+      return null;
+    };
+    const loaded = await window.__annotator.loadBase64(b64, 'focus-test.pdf', { skipLibrary: true });
+    await waitFor(() => {
+      const s = window.__annotator.getState();
+      return s.pageCount === 3 && !s.loading;
+    });
+    await wait(500);
+    await window.__annotator.waitForRender(1, 15000);
+    await wait(250);
+    const before = window.__annotator.getFindState();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true, cancelable: true }));
+    await wait(60);
+    const opened = window.__annotator.getFindState();
+    const bar = document.querySelector('#find-bar');
+    const barHiddenAtOpen = bar.hidden;
+    const barRect = bar.getBoundingClientRect();
+    const input = document.querySelector('#find-input');
+    input.value = 'circuit';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => {
+      const s = window.__annotator.getFindState();
+      return !s.searching && s.total > 0 ? s : null;
+    });
+    const found = window.__annotator.getFindState();
+    const resEls = Array.from(document.querySelectorAll('#find-results .find-result'));
+    const hitEls = Array.from(document.querySelectorAll('.search-hit'));
+    const hitsInside = hitEls.length > 0 && hitEls.every((h) => {
+      const pg = h.closest('.page');
+      if (!pg) return false;
+      const r = h.getBoundingClientRect();
+      const pr = pg.getBoundingClientRect();
+      return r.width > 1 && r.height > 1 && r.left >= pr.left - 2 && r.right <= pr.right + 2 && r.top >= pr.top - 2 && r.bottom <= pr.bottom + 2;
+    });
+    const activeIdx0 = found.index;
+    document.querySelector('#find-next').click();
+    await wait(90);
+    const afterNext = window.__annotator.getFindState();
+    document.querySelector('#find-prev').click();
+    await wait(90);
+    const afterPrev = window.__annotator.getFindState();
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await wait(90);
+    const afterEnter = window.__annotator.getFindState();
+    const firstAfterEnter = afterEnter.index;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await wait(90);
+    const afterEnter2 = window.__annotator.getFindState();
+    input.value = 'zzzznotfound';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => {
+      const s = window.__annotator.getFindState();
+      return !s.searching && s.total === 0 && s.countText ? s : null;
+    });
+    const none = window.__annotator.getFindState();
+    const emptyNote = document.querySelector('#find-results .find-empty');
+
+    // Phrase search across the rotated page 3 too.
+    const phraseCount = await window.__annotator.runFind('Physics Practice Paper');
+    await wait(80);
+    const phrase = window.__annotator.getFindState();
+    const phraseHits = Array.from(document.querySelectorAll('.search-hit'));
+    const phraseHitsInside = phraseHits.length === phraseCount && phraseHits.every((h) => {
+      const pg = h.closest('.page');
+      if (!pg) return false;
+      const r = h.getBoundingClientRect();
+      const pr = pg.getBoundingClientRect();
+      return r.width > 1 && r.height > 1 && r.left >= pr.left - 2 && r.right <= pr.right + 2 && r.top >= pr.top - 2 && r.bottom <= pr.bottom + 2;
+    });
+    const matchPages = phrase.matches.map((m) => m.page);
+    // Jump to the page-3 match: current page updates and the hit is scrolled on screen.
+    const p3idx = phrase.matches.findIndex((m) => m.page === 3);
+    window.__annotator.jumpToFindMatch(p3idx, true);
+    await wait(140);
+    const afterJump = window.__annotator.getState();
+    const activeHit = document.querySelector('.search-hit.is-active');
+    const viewer = document.querySelector('#viewer').getBoundingClientRect();
+    let activeVisible = false;
+    if (activeHit) {
+      const hr = activeHit.getBoundingClientRect();
+      activeVisible = hr.bottom > viewer.top && hr.top < viewer.bottom && hr.right > viewer.left && hr.left < viewer.right;
+    }
+
+    // Cache stats: second identical search reuses the page text models.
+    const perf1 = window.__annotator.getPerfStats();
+    const t0 = performance.now();
+    const n2 = await window.__annotator.runFind('circuit');
+    const ms2 = performance.now() - t0;
+    const perf2 = window.__annotator.getPerfStats();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await wait(60);
+    const closed = window.__annotator.getFindState();
+    return {
+      loaded,
+      opened: { open: opened.open, focused: opened.inputFocused, hidden: barHiddenAtOpen, within: barRect.left >= 0 && barRect.right <= window.innerWidth && barRect.top >= 0 && barRect.bottom <= window.innerHeight },
+      beforeTotal: before.total,
+      total: found.total,
+      hits: hitEls.length,
+      hitsInside,
+      results: resEls.length,
+      countText: found.countText,
+      index0: activeIdx0,
+      activeHighlights0: found.activeHighlights,
+      afterNext: { index: afterNext.index, activeHighlights: afterNext.activeHighlights },
+      afterPrev: { index: afterPrev.index },
+      firstAfterEnter,
+      afterEnter2: { index: afterEnter2.index, countText: afterEnter2.countText },
+      none: { total: none.total, countText: none.countText, emptyText: emptyNote ? emptyNote.textContent : '' },
+      phraseCount,
+      phraseTotal: phrase.total,
+      phraseHits: phraseHits.length,
+      phraseHitsInside,
+      matchPages,
+      afterJump: { page: afterJump.currentPage, indicator: document.querySelector('#page-indicator').textContent },
+      activeVisible,
+      afterRunFind: window.__annotator.getFindState().total,
+      perf1,
+      perf2,
+      n2,
+      ms2,
+      closed: { open: closed.open, hits: closed.highlights, resultsHidden: closed.resultsHidden, inputFocused: closed.inputFocused },
+    };
+  }, generatedPdfB64);
+  record(
+    '⌘F opens the full-text search bar and lists all occurrences with highlights inside the page bounds (including a rotated page)',
+    searchRes.loaded === true &&
+      searchRes.opened.open &&
+      searchRes.opened.focused &&
+      searchRes.opened.hidden === false &&
+      searchRes.opened.within &&
+      searchRes.beforeTotal === 0 &&
+      searchRes.total > 0 &&
+      searchRes.total === searchRes.hits &&
+      searchRes.hitsInside &&
+      searchRes.results === Math.min(300, searchRes.total) &&
+      /^1 \/ \d+$/.test(searchRes.countText) &&
+      searchRes.activeHighlights0 === 1,
+    JSON.stringify({ opened: searchRes.opened, total: searchRes.total, hits: searchRes.hits, hitsInside: searchRes.hitsInside, results: searchRes.results, countText: searchRes.countText })
+  );
+  record(
+    'multi-word phrase search matches words/phrases across pages and jumping scrolls the page-3 match into view',
+    searchRes.phraseCount === 3 &&
+      searchRes.phraseTotal === 3 &&
+      searchRes.phraseHits === 3 &&
+      searchRes.phraseHitsInside &&
+      searchRes.matchPages.join(',') === '1,2,3' &&
+      searchRes.afterJump.page === 1 + 2 &&
+      searchRes.activeVisible,
+    JSON.stringify({ phraseCount: searchRes.phraseCount, pages: searchRes.matchPages, afterJump: searchRes.afterJump, activeVisible: searchRes.activeVisible })
+  );
+  record(
+    'search next/prev and Enter cycle matches; empty results show a message; Escape closes and clears highlights',
+    searchRes.afterNext.index === searchRes.index0 &&
+      searchRes.afterNext.activeHighlights === 1 &&
+      searchRes.afterPrev.index === (searchRes.index0 + searchRes.total - 1) % searchRes.total &&
+      searchRes.firstAfterEnter === searchRes.index0 &&
+      searchRes.afterEnter2.index === (searchRes.firstAfterEnter + 1) % searchRes.total &&
+      searchRes.none.total === 0 &&
+      searchRes.none.countText === 'No matches' &&
+      /No matches/.test(searchRes.none.emptyText) &&
+      !searchRes.closed.open &&
+      searchRes.closed.hits === 0 &&
+      searchRes.closed.resultsHidden,
+    JSON.stringify({ index0: searchRes.index0, afterNext: searchRes.afterNext, afterPrev: searchRes.afterPrev, firstAfterEnter: searchRes.firstAfterEnter, enter2: searchRes.afterEnter2, none: searchRes.none, closed: searchRes.closed })
+  );
+  record(
+    'search caches per-page text models: a second identical search parses no pages again',
+    searchRes.perf2.textModelsBuilt === searchRes.perf1.textModelsBuilt &&
+      searchRes.perf2.textModelHits >= searchRes.perf1.textModelHits + 3 &&
+      searchRes.n2 === searchRes.total,
+    JSON.stringify({ perf1: searchRes.perf1, perf2: searchRes.perf2, ms: Math.round(searchRes.ms2) })
+  );
+
+  // 21h. Page management in regular view: dropdown, insert, rotate (with ink
+  // transform), select/delete/extract, drag reorder, notebook persistence and
+  // cleanup. Presentation mode is checked afterwards to stay untouched.
+  const pageOpsRes = await ev(async (b64) => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 15000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await wait(50);
+      }
+      return null;
+    };
+    const waitDoc = async (count) => {
+      await waitFor(() => {
+        const s = window.__annotator.getState();
+        return s.pageCount === count && !s.loading && !s.exporting;
+      });
+      await wait(280);
+    };
+    await window.__annotator.loadBase64(b64, 'pages-test.pdf', { skipLibrary: true });
+    await waitDoc(3);
+    await window.__annotator.waitForRender(1, 15000);
+    await wait(150);
+
+    const btn = document.querySelector('#btn-pages');
+    btn.click();
+    await wait(80);
+    const menu = document.querySelector('#pages-menu');
+    const mr = menu.getBoundingClientRect();
+    const menuOpen = window.__annotator.getPageOpsState();
+    const menuItems = Array.from(menu.querySelectorAll('[data-page-action]')).map((b) => b.dataset.pageAction);
+    const menuInViewport = mr.left >= 0 && mr.top >= 0 && mr.right <= window.innerWidth && mr.bottom <= window.innerHeight;
+    const menuTitle = menu.textContent.replace(/\s+/g, ' ').trim();
+    const open = { open: menuOpen.menuOpen, items: menuItems, inViewport: menuInViewport, tip: /Drag page thumbnails/.test(menuTitle), labels: menuOpen.labels, btnExpanded: btn.getAttribute('aria-expanded') };
+    document.querySelector('#pages-menu [data-page-action="insert-after"]').click();
+    await waitDoc(4);
+    const afterInsert = window.__annotator.getState();
+    const blankGeo = window.__annotator.getPageGeometry(2);
+    const p1Geo = window.__annotator.getPageGeometry(1);
+    await window.__annotator.pageAction('insert-before');
+    await waitDoc(5);
+    const afterInsertBefore = window.__annotator.getState();
+
+    // Draw on the inserted blank page 3 and rotate it clockwise / back.
+    window.__annotator.scrollToPage(3);
+    await wait(300);
+    await window.__annotator.waitForRender(3, 15000);
+    await wait(200);
+    const canvas = document.querySelector('.page[data-page="3"] .ink-layer');
+    const r = canvas.getBoundingClientRect();
+    const mk = (type, x, y, buttons) => new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 81, pointerType: 'pen', isPrimary: true, button: 0, buttons, pressure: 0.5, clientX: x, clientY: y });
+    canvas.dispatchEvent(mk('pointerdown', r.left + r.width * 0.2, r.top + r.height * 0.3, 1));
+    for (let i = 1; i <= 8; i++) canvas.dispatchEvent(mk('pointermove', r.left + r.width * (0.2 + 0.05 * i), r.top + r.height * 0.3, 1));
+    canvas.dispatchEvent(mk('pointerup', r.left + r.width * 0.6, r.top + r.height * 0.3, 0));
+    await wait(120);
+    const strokeBefore = window.__annotator.getStroke(3, 0);
+    const geoBefore = window.__annotator.getPageGeometry(3);
+    await window.__annotator.pageAction('rotate-cw');
+    await waitDoc(5);
+    const strokeAfterCw = window.__annotator.getStroke(3, 0);
+    const geoCw = window.__annotator.getPageGeometry(3);
+    await window.__annotator.pageAction('rotate-ccw');
+    await waitDoc(5);
+    const strokeAfterCcw = window.__annotator.getStroke(3, 0);
+    const geoCcw = window.__annotator.getPageGeometry(3);
+
+    // Select pages via the menu + thumbnails (shift range) and inspect labels.
+    window.__annotator.scrollToPage(1);
+    await wait(250);
+    document.querySelector('#btn-pages').click();
+    await wait(60);
+    document.querySelector('#pages-menu [data-page-action="select-pages"]').click();
+    await wait(80);
+    const sel1 = window.__annotator.getPageOpsState();
+    document.querySelector('.thumb[data-page="2"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await wait(50);
+    const sel2 = window.__annotator.getPageOpsState();
+    document.querySelector('.thumb[data-page="4"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+    await wait(50);
+    const sel3 = window.__annotator.getPageOpsState();
+    document.querySelector('#btn-pages').click();
+    await wait(60);
+    const selMenu = window.__annotator.getPageOpsState();
+    window.__annotator.closePagesMenu();
+    const extractB64 = await window.__annotator.extractBase64([1, 3]);
+    const delRes = await window.__annotator.pageAction('delete');
+    await waitDoc(1);
+    const afterDel = window.__annotator.getState();
+    const delGeo = window.__annotator.getPageGeometry(1);
+    const refuse = await window.__annotator.pageAction('delete');
+    const still = window.__annotator.getState();
+
+    // Reorder on a fresh 3-page PDF: ink follows its page; drag + hook.
+    await window.__annotator.loadBase64(b64, 'reorder-test.pdf', { skipLibrary: true });
+    await waitDoc(3);
+    await window.__annotator.waitForRender(1, 15000);
+    await wait(200);
+    const canvas1 = document.querySelector('.page[data-page="1"] .ink-layer');
+    const r1 = canvas1.getBoundingClientRect();
+    canvas1.dispatchEvent(mk('pointerdown', r1.left + 40, r1.top + 40, 1));
+    canvas1.dispatchEvent(mk('pointermove', r1.left + 120, r1.top + 60, 1));
+    canvas1.dispatchEvent(mk('pointerup', r1.left + 120, r1.top + 60, 0));
+    await wait(120);
+    const c0 = window.__annotator.getStrokeCount(1);
+    const t3 = document.querySelector('.thumb[data-page="3"]');
+    const t1 = document.querySelector('.thumb[data-page="1"]');
+    const dt = new DataTransfer();
+    const fireThumb = (el, type, clientY) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientY }));
+    fireThumb(t3, 'dragstart');
+    const r1t = t1.getBoundingClientRect();
+    fireThumb(t1, 'dragover', r1t.top + 2);
+    const dropClass = document.querySelector('.thumb[data-page="1"]').className;
+    fireThumb(t1, 'drop', r1t.top + 2);
+    fireThumb(t3, 'dragend');
+    await waitDoc(3);
+    const afterDrag = [1, 2, 3].map((n) => window.__annotator.getStrokeCount(n));
+    const okHook = await window.__annotator.movePage(2, 0);
+    await waitDoc(3);
+    const afterHook = [1, 2, 3].map((n) => window.__annotator.getStrokeCount(n));
+
+    // Inserting after a rotated page creates a blank page with the same orientation/size.
+    // After the reorder above, page 2 is the original rotated page 3.
+    window.__annotator.scrollToPage(2);
+    await wait(300);
+    await window.__annotator.pageAction('insert-after');
+    await waitDoc(4);
+    const rotatedInsertGeo = window.__annotator.getPageGeometry(3);
+
+    // Notebook page management + persistence through reopen.
+    await window.__annotator.goHome();
+    await wait(200);
+    const nbItem = await window.__annotator.createNotebook({ title: 'Focus PageOps Notebook', paper: 'squared', paperOption: 'narrow', pages: 3, open: true });
+    await waitDoc(3);
+    await window.__annotator.waitForRender(1, 15000);
+    await wait(200);
+    const nbCanvas = document.querySelector('.page[data-page="1"] .ink-layer');
+    const nr = nbCanvas.getBoundingClientRect();
+    nbCanvas.dispatchEvent(mk('pointerdown', nr.left + 40, nr.top + 40, 1));
+    nbCanvas.dispatchEvent(mk('pointermove', nr.left + 110, nr.top + 50, 1));
+    nbCanvas.dispatchEvent(mk('pointerup', nr.left + 110, nr.top + 50, 0));
+    await wait(120);
+    const nbBase = window.__annotator.getState();
+    const nbPage1Ink0 = window.__annotator.getStrokeCount(1);
+    await window.__annotator.pageAction('insert-after');
+    await waitDoc(4);
+    const nbAfterIns = window.__annotator.getState();
+    const nbGeo2 = window.__annotator.getPageGeometry(2);
+    const nbGeo1 = window.__annotator.getPageGeometry(1);
+    await window.__annotator.pageAction('rotate-cw');
+    await waitDoc(4);
+    const nbRotGeo = window.__annotator.getPageGeometry(2);
+    await window.__annotator.pageAction('delete');
+    await waitDoc(3);
+    const nbAfterDel = window.__annotator.getState();
+    const nbExport = await window.__annotator.exportBase64();
+    const nbLibBefore = await window.api.libraryList();
+    const nbStored = nbLibBefore.items.find((i) => i.id === (nbItem && nbItem.id));
+    await window.__annotator.goHome();
+    await wait(250);
+    const reopened = await window.__annotator.openLibraryItem(nbItem && nbItem.id);
+    await waitDoc(3);
+    await window.__annotator.waitForRender(1, 15000);
+    await wait(200);
+    const nbReopen = window.__annotator.getState();
+    const nbReopenInk = window.__annotator.getStrokeCount(1);
+    await window.__annotator.goHome();
+    await wait(200);
+    const nbDel = nbItem && nbItem.id ? await window.api.libraryDelete(nbItem.id) : null;
+    await window.__annotator.refreshLibrary();
+    await wait(120);
+    const nbLeft = await window.api.libraryList();
+
+    return {
+      open,
+      afterInsert: { count: afterInsert.pageCount, current: afterInsert.currentPage, blankGeo: blankGeo && { w: blankGeo.pdfWidth, h: blankGeo.pdfHeight }, p1Geo: p1Geo && { w: p1Geo.pdfWidth, h: p1Geo.pdfHeight } },
+      afterInsertBefore: { count: afterInsertBefore.pageCount, current: afterInsertBefore.currentPage },
+      rot: {
+        p0: strokeBefore && strokeBefore.points && strokeBefore.points[0],
+        p1: strokeAfterCw && strokeAfterCw.points && strokeAfterCw.points[0],
+        p2: strokeAfterCcw && strokeAfterCcw.points && strokeAfterCcw.points[0],
+        geoBefore: geoBefore && { w: geoBefore.pdfWidth, h: geoBefore.pdfHeight },
+        geoCw: geoCw && { w: geoCw.pdfWidth, h: geoCw.pdfHeight },
+        geoCcw: geoCcw && { w: geoCcw.pdfWidth, h: geoCcw.pdfHeight },
+      },
+      sel1, sel2, sel3, selMenu,
+      extractB64,
+      del: { res: delRes, count: afterDel.pageCount, page: afterDel.currentPage, geo: delGeo && { w: delGeo.pdfWidth, h: delGeo.pdfHeight }, refuse, stillCount: still.pageCount },
+      reorder: { c0, dropClass, afterDrag, okHook, afterHook },
+      rotatedInsertGeo: rotatedInsertGeo && { w: rotatedInsertGeo.pdfWidth, h: rotatedInsertGeo.pdfHeight, transform: rotatedInsertGeo.transform },
+      notebook: {
+        itemId: nbItem && nbItem.id,
+        base: { count: nbBase.pageCount, isNotebook: nbBase.isNotebook, paper: nbBase.paper, paperOption: nbBase.paperOption },
+        ink0: nbPage1Ink0,
+        afterIns: { count: nbAfterIns.pageCount, current: nbAfterIns.currentPage, isNotebook: nbAfterIns.isNotebook },
+        geo1: nbGeo1 && { w: nbGeo1.pdfWidth, h: nbGeo1.pdfHeight },
+        geo2: nbGeo2 && { w: nbGeo2.pdfWidth, h: nbGeo2.pdfHeight },
+        rotGeo: nbRotGeo && { w: nbRotGeo.pdfWidth, h: nbRotGeo.pdfHeight },
+        afterDel: { count: nbAfterDel.pageCount, current: nbAfterDel.currentPage },
+        exportLen: nbExport ? nbExport.length : 0,
+        storedPageCount: nbStored ? nbStored.pageCount : null,
+        reopened: reopened === true,
+        reopenCount: nbReopen.pageCount,
+        reopenInk: nbReopenInk,
+        deleted: !!(nbDel && nbDel.ok),
+        still: nbLeft.items.some((i) => i.id === (nbItem && nbItem.id)),
+      },
+    };
+  }, generatedPdfB64);
+  let extractPageCount = -1;
+  let extractFirstPageSize = null;
+  try {
+    const exDoc = await PDFDocument.load(Buffer.from(pageOpsRes.extractB64, 'base64'));
+    extractPageCount = exDoc.getPageCount();
+    const s0 = exDoc.getPage(0).getSize();
+    extractFirstPageSize = { w: Math.round(s0.width), h: Math.round(s0.height) };
+  } catch (_) {}
+  record(
+    'pages dropdown groups insert/select/rotate/delete/extract actions, sits inside the viewport and inserts blank pages that match the source size',
+    pageOpsRes.open.open &&
+      pageOpsRes.open.items.join(',') === 'insert-before,insert-after,select-pages,rotate-cw,rotate-ccw,delete,extract' &&
+      pageOpsRes.open.inViewport &&
+      pageOpsRes.open.tip &&
+      pageOpsRes.open.btnExpanded === 'true' &&
+      /^Select pages/.test(pageOpsRes.open.labels.select) &&
+      pageOpsRes.open.labels.delete === 'Delete current page' &&
+      /^Extract current page/.test(pageOpsRes.open.labels.extract) &&
+      pageOpsRes.afterInsert.count === 4 &&
+      pageOpsRes.afterInsert.current === 2 &&
+      pageOpsRes.afterInsert.blankGeo &&
+      Math.abs(pageOpsRes.afterInsert.blankGeo.w - pageOpsRes.afterInsert.p1Geo.w) < 0.5 &&
+      Math.abs(pageOpsRes.afterInsert.blankGeo.h - pageOpsRes.afterInsert.p1Geo.h) < 0.5 &&
+      pageOpsRes.afterInsertBefore.count === 5 &&
+      pageOpsRes.afterInsertBefore.current === 2,
+    JSON.stringify({ open: pageOpsRes.open, afterInsert: pageOpsRes.afterInsert, afterInsertBefore: pageOpsRes.afterInsertBefore })
+  );
+  const rotP0 = pageOpsRes.rot.p0;
+  const rotP1 = pageOpsRes.rot.p1;
+  const rotP2 = pageOpsRes.rot.p2;
+  record(
+    'rotating a page ±90° updates its orientation and transforms strokes so the ink stays in the same visual place',
+    !!rotP0 &&
+      !!rotP1 &&
+      !!rotP2 &&
+      Math.abs(rotP1.x - (841.89 - rotP0.y)) < 3 &&
+      Math.abs(rotP1.y - rotP0.x) < 3 &&
+      Math.abs(rotP2.x - rotP0.x) < 4 &&
+      Math.abs(rotP2.y - rotP0.y) < 4 &&
+      Math.abs(pageOpsRes.rot.geoCw.w - 841.89) < 1 &&
+      Math.abs(pageOpsRes.rot.geoCw.h - 595.28) < 1 &&
+      Math.abs(pageOpsRes.rot.geoCcw.w - 595.28) < 1 &&
+      Math.abs(pageOpsRes.rot.geoCcw.h - 841.89) < 1,
+    JSON.stringify(pageOpsRes.rot)
+  );
+  record(
+    'select pages mode: thumbnails mark selection, shift-click selects a range, menu labels reflect the count, and extract builds a new PDF with only the selected pages',
+    pageOpsRes.sel1.selectMode &&
+      pageOpsRes.sel1.selected.join(',') === '1' &&
+      pageOpsRes.sel1.selectModeClass &&
+      pageOpsRes.sel2.selected.join(',') === '1,2' &&
+      pageOpsRes.sel3.selected.join(',') === '1,2,3,4' &&
+      pageOpsRes.sel3.thumbs.filter((t) => t.selected).length === 4 &&
+      /Done selecting \(1\)/.test(pageOpsRes.sel1.labels.select) &&
+      /Delete 2 selected pages/.test(pageOpsRes.sel2.labels.delete) &&
+      /Extract 2 pages as PDF/.test(pageOpsRes.sel2.labels.extract) &&
+      /Delete 4 selected pages/.test(pageOpsRes.selMenu.labels.delete) &&
+      extractPageCount === 2 &&
+      extractFirstPageSize &&
+      extractFirstPageSize.w === 595 &&
+      extractFirstPageSize.h === 842,
+    JSON.stringify({ sel1: pageOpsRes.sel1.labels, sel2: pageOpsRes.sel2.labels, sel3: pageOpsRes.sel3.selected, labels: pageOpsRes.selMenu.labels, extractPageCount, extractFirstPageSize })
+  );
+  record(
+    'deleting selected pages removes them, refuses to delete the last page, and drag/hook reorder keeps ink with its page',
+    pageOpsRes.del.res === true &&
+      pageOpsRes.del.count === 1 &&
+      pageOpsRes.del.refuse === false &&
+      pageOpsRes.del.stillCount === 1 &&
+      pageOpsRes.del.geo &&
+      Math.abs(pageOpsRes.del.geo.w - 841.89) < 1 &&
+      Math.abs(pageOpsRes.del.geo.h - 595.28) < 1 &&
+      pageOpsRes.reorder.c0 === 1 &&
+      /drop-before/.test(pageOpsRes.reorder.dropClass) &&
+      pageOpsRes.reorder.afterDrag.join(',') === '0,1,0' &&
+      pageOpsRes.reorder.okHook === true &&
+      pageOpsRes.reorder.afterHook.join(',') === '1,0,0' &&
+      pageOpsRes.rotatedInsertGeo &&
+      Math.abs(pageOpsRes.rotatedInsertGeo.w - 841.89) < 1 &&
+      Math.abs(pageOpsRes.rotatedInsertGeo.h - 595.28) < 1,
+    JSON.stringify({ del: pageOpsRes.del, reorder: pageOpsRes.reorder, rotatedInsertGeo: pageOpsRes.rotatedInsertGeo })
+  );
+  record(
+    'notebook page management inserts matching paper, rotates and deletes pages, and keeps editable ink + page count after reopening',
+    pageOpsRes.notebook.base.count === 3 &&
+      pageOpsRes.notebook.base.isNotebook &&
+      pageOpsRes.notebook.base.paper === 'squared' &&
+      pageOpsRes.notebook.base.paperOption === 'narrow' &&
+      pageOpsRes.notebook.ink0 === 1 &&
+      pageOpsRes.notebook.afterIns.count === 4 &&
+      pageOpsRes.notebook.afterIns.isNotebook &&
+      pageOpsRes.notebook.geo1 &&
+      pageOpsRes.notebook.geo2 &&
+      Math.abs(pageOpsRes.notebook.geo1.w - pageOpsRes.notebook.geo2.w) < 0.5 &&
+      Math.abs(pageOpsRes.notebook.geo1.h - pageOpsRes.notebook.geo2.h) < 0.5 &&
+      Math.abs(pageOpsRes.notebook.rotGeo.w - pageOpsRes.notebook.geo2.h) < 0.5 &&
+      pageOpsRes.notebook.afterDel.count === 3 &&
+      pageOpsRes.notebook.exportLen > 500 &&
+      pageOpsRes.notebook.storedPageCount === 3 &&
+      pageOpsRes.notebook.reopened &&
+      pageOpsRes.notebook.reopenCount === 3 &&
+      pageOpsRes.notebook.reopenInk === 1 &&
+      pageOpsRes.notebook.deleted &&
+      !pageOpsRes.notebook.still,
+    JSON.stringify(pageOpsRes.notebook)
+  );
+
+  // 21i. Rotate & Focus: colour picker rotates 90° with matching drag mapping,
+  // toasts rotate 90°, and regular-view page/search controls stay untouched.
+  const presentationRot = await ev(async (b64) => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 15000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await wait(50);
+      }
+      return null;
+    };
+    const loaded = await window.__annotator.loadBase64(b64, 'present-test.pdf', { skipLibrary: true });
+    await waitFor(() => {
+      const s = window.__annotator.getState();
+      return s.pageCount === 3 && !s.loading;
+    });
+    await wait(500);
+    await window.__annotator.waitForRender(1, 15000);
+    await wait(200);
+    const paletteBefore = localStorage.getItem('pdfAnnotator.floatPalette');
+    const drag = async (sel, clientX, clientY, id) => {
+      const el = document.querySelector(sel);
+      const mk = (type, x, y, buttons) => new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: id, pointerType: 'mouse', isPrimary: true, button: 0, buttons, clientX: x, clientY: y });
+      el.dispatchEvent(mk('pointerdown', clientX, clientY, 1));
+      el.dispatchEvent(mk('pointermove', clientX, clientY, 1));
+      el.dispatchEvent(mk('pointerup', clientX, clientY, 0));
+      await wait(40);
+    };
+
+    // Reference in normal view: wait for the popover animation to settle.
+    document.querySelector('#custom-swatch').click();
+    let lastSig = '';
+    let stable = 0;
+    for (let i = 0; i < 60 && stable < 4; i++) {
+      await wait(40);
+      const rr = document.querySelector('#cp-field').getBoundingClientRect();
+      const sig = [rr.left, rr.top, rr.width, rr.height].map((v) => v.toFixed(2)).join(',');
+      if (sig === lastSig) stable++;
+      else {
+        stable = 0;
+        lastSig = sig;
+      }
+    }
+    const fieldNormal = document.querySelector('#cp-field').getBoundingClientRect();
+    const hueNormal = document.querySelector('#cp-hue').getBoundingClientRect();
+    await drag('#cp-hue', hueNormal.left + hueNormal.width * 0.25, hueNormal.top + hueNormal.height * 0.5, 91);
+    await drag('#cp-field', fieldNormal.left + fieldNormal.width * 0.72, fieldNormal.top + fieldNormal.height * 0.28, 92);
+    const refHex = document.querySelector('#cp-hex').value;
+    document.querySelector('#cp-done').click();
+    await wait(60);
+
+    await window.__annotator.enterPresentation();
+    await wait(600);
+    const pst = window.__annotator.getViewModeState();
+    const fTrigger = document.querySelector('#float-custom-swatch');
+    fTrigger.click();
+    await wait(120);
+    const picker = document.querySelector('#color-picker');
+    const pr = picker.getBoundingClientRect();
+    const pstyle = getComputedStyle(picker);
+    const pickerTransform = pstyle.transform;
+    const pickerOrigin = pstyle.transformOrigin;
+    const pw = picker.offsetWidth;
+    const ph = picker.offsetHeight;
+    const rail = document.querySelector('#float-bar').getBoundingClientRect();
+    const fieldP = document.querySelector('#cp-field').getBoundingClientRect();
+    const hueP = document.querySelector('#cp-hue').getBoundingClientRect();
+    await drag('#cp-hue', hueP.left + hueP.width * 0.5, hueP.top + hueP.height * 0.25, 93);
+    await drag('#cp-field', fieldP.right - fieldP.width * 0.28, fieldP.top + fieldP.height * 0.72, 94);
+    const rotHex = document.querySelector('#cp-hex').value;
+    document.querySelector('#cp-done').click();
+    await wait(60);
+
+    // ⌘F in Rotate & Focus: explain instead of opening the search bar.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true, cancelable: true }));
+    await wait(80);
+    const findInPresentation = {
+      open: window.__annotator.getFindState().open,
+      barHidden: document.querySelector('#find-bar').hidden,
+      toastText: document.querySelector('#toast').textContent,
+    };
+    window.__annotator.showToast('Scribble erased 3 strokes', 'info', 1200);
+    await wait(60);
+    const toast = document.querySelector('#toast');
+    const tr = toast.getBoundingClientRect();
+    const tstyle = getComputedStyle(toast);
+    const toastInfo = {
+      text: toast.textContent,
+      shown: toast.classList.contains('show'),
+      transform: tstyle.transform,
+      rect: { left: tr.left, top: tr.top, right: tr.right, bottom: tr.bottom, width: tr.width, height: tr.height },
+      within: tr.left >= 0 && tr.top >= 0 && tr.right <= window.innerWidth && tr.bottom <= window.innerHeight,
+      clearOfRail: tr.right <= rail.left + 1,
+      vertical: tr.height > tr.width,
+    };
+    const btnFindDisabled = document.querySelector('#btn-find').disabled;
+    const btnPagesDisabled = document.querySelector('#btn-pages').disabled;
+    await window.__annotator.exitPresentation();
+    await wait(300);
+    window.__annotator.showToast('Normal toast', 'info', 400);
+    await wait(80);
+    const nt = document.querySelector('#toast');
+    const ntr = nt.getBoundingClientRect();
+    const normalToast = {
+      rect: { left: ntr.left, top: ntr.top, width: ntr.width, height: ntr.height },
+      horizontal: ntr.width > ntr.height,
+      transform: getComputedStyle(nt).transform,
+      within: ntr.left >= 0 && ntr.top >= 0 && ntr.right <= window.innerWidth && ntr.bottom <= window.innerHeight && Math.abs(ntr.bottom - window.innerHeight) < 80,
+    };
+    await wait(500);
+    if (paletteBefore === null) localStorage.removeItem('pdfAnnotator.floatPalette');
+    else localStorage.setItem('pdfAnnotator.floatPalette', paletteBefore);
+    await window.__annotator.goHome();
+    await wait(200);
+    return {
+      loaded,
+      pst: { presentation: pst.presentation, rotate: pst.rotate },
+      refHex,
+      rotHex,
+      picker: {
+        transform: pickerTransform,
+        origin: pickerOrigin,
+        pw,
+        ph,
+        rect: { left: pr.left, top: pr.top, right: pr.right, bottom: pr.bottom, width: pr.width, height: pr.height },
+        within: pr.left >= 0 && pr.top >= 0 && pr.right <= window.innerWidth && pr.bottom <= window.innerHeight,
+        rotated: Math.abs(pr.width - ph) < 2 && Math.abs(pr.height - pw) < 2,
+        clearOfRail: pr.right <= rail.left + 1,
+        nearRail: Math.abs(rail.left - 8 - pr.right) <= 2,
+      },
+      toastInfo,
+      findInPresentation,
+      btnFindDisabled,
+      btnPagesDisabled,
+      normalToast,
+    };
+  }, generatedPdfB64);
+  const hexClose = (a, b) => {
+    if (!a || !b || a.length !== 7 || b.length !== 7) return false;
+    for (let i = 1; i < 7; i += 2) {
+      if (Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)) > 2) return false;
+    }
+    return true;
+  };
+  record(
+    'Rotate & Focus rotates the colour picker 90° clockwise beside the rail, fully on screen and clear of the rail',
+    presentationRot.loaded === true &&
+      presentationRot.pst.presentation &&
+      presentationRot.pst.rotate === 90 &&
+      /matrix\(0,\s*1,\s*-1,\s*0/.test(presentationRot.picker.transform) &&
+      presentationRot.picker.origin === '0px 0px' &&
+      presentationRot.picker.within &&
+      presentationRot.picker.rotated &&
+      presentationRot.picker.clearOfRail &&
+      presentationRot.picker.nearRail,
+    JSON.stringify(presentationRot.picker)
+  );
+  record(
+    'rotated colour picker drags map to the same colour as the unrotated picker at the same local position',
+    hexClose(presentationRot.refHex, presentationRot.rotHex),
+    JSON.stringify({ refHex: presentationRot.refHex, rotHex: presentationRot.rotHex })
+  );
+  record(
+    'toasts rotate 90° in Rotate & Focus (on screen, clear of the rail) and return upright in the regular view',
+    presentationRot.toastInfo.text === 'Scribble erased 3 strokes' &&
+      presentationRot.toastInfo.shown &&
+      presentationRot.toastInfo.within &&
+      presentationRot.toastInfo.clearOfRail &&
+      presentationRot.toastInfo.vertical &&
+      /matrix\(0,\s*1,\s*-1,\s*0/.test(presentationRot.toastInfo.transform) &&
+      presentationRot.normalToast.horizontal &&
+      !/matrix\(0,\s*1,\s*-1/.test(presentationRot.normalToast.transform) &&
+      presentationRot.normalToast.within,
+    JSON.stringify({ toast: presentationRot.toastInfo, normal: presentationRot.normalToast })
+  );
+  record(
+    'Rotate & Focus leaves page management untouched: page/find buttons disabled, ⌘F explains rather than opening search',
+    presentationRot.btnFindDisabled &&
+      presentationRot.btnPagesDisabled &&
+      presentationRot.findInPresentation.open === false &&
+      presentationRot.findInPresentation.barHidden === true &&
+      /Exit Rotate & Focus to search/.test(presentationRot.findInPresentation.toastText),
+    JSON.stringify({ find: presentationRot.btnFindDisabled, pages: presentationRot.btnPagesDisabled, findInPresentation: presentationRot.findInPresentation })
+  );
+
+
   // 22. Final home screenshot + notebook dialog visual.
   await sleep(250);
   const finalHomeShot = await screenshot('12-home-final.png');

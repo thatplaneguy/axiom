@@ -1617,6 +1617,21 @@ body.has-document #home {
   font-weight: 600;
 }
 
+button.crumb-current {
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: default;
+}
+
+button.crumb-current.is-drop-target {
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-soft);
+}
+
 .crumb-dot {
   width: 8px;
   height: 8px;
@@ -2728,6 +2743,27 @@ body.fullscreen-view .page-tag {
   display: none;
 }
 
+/* In Rotate & Focus the pages and floating rail are turned 90° clockwise so
+   controls and messages share the page text's orientation. The colour picker
+   is positioned by positionColorPicker() using its rotated visual box. */
+body.present-mode #color-picker {
+  transform: rotate(90deg);
+  transform-origin: top left;
+  animation: none;
+}
+
+body.present-mode #toast {
+  left: 24px;
+  top: 50%;
+  bottom: auto;
+  max-width: 70vh;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+body.present-mode #toast.show {
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
 body.fullscreen-view #pages {
   padding: 12px 12px 24px;
 }
@@ -3055,4 +3091,354 @@ body.fullscreen-view .exit-fullscreen-btn:focus-visible {
 
 body.present-mode .exit-fullscreen-btn {
   display: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Page actions menu, full-text search, page selection & reordering    */
+/* ------------------------------------------------------------------ */
+
+.size-group .settings-toggle {
+  margin-left: 4px;
+}
+
+.pages-menu {
+  position: fixed;
+  z-index: 262;
+  width: 258px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--line);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.pages-menu[hidden] {
+  display: none;
+}
+
+.pages-menu-label {
+  padding: 5px 9px 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.pages-menu-sep {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--line);
+}
+
+.pages-menu-tip {
+  margin: 4px 9px 2px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  white-space: normal;
+}
+
+.pages-menu .menu-item.is-active {
+  background: var(--accent-soft);
+  color: var(--info-soft);
+}
+
+.pages-menu .menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.find-bar {
+  position: fixed;
+  top: 62px;
+  right: 20px;
+  z-index: 200;
+  width: 388px;
+  max-width: calc(100vw - 32px);
+  border-radius: var(--radius-l);
+  border: 1px solid var(--line);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-pop);
+  animation: modal-pop 0.12s ease;
+}
+
+.find-bar[hidden] {
+  display: none;
+}
+
+body.fullscreen-view .find-bar {
+  top: 14px;
+  right: 62px;
+}
+
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 7px 6px 11px;
+}
+
+.find-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--text-faint);
+  margin-right: 4px;
+}
+
+.find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.find-input::placeholder {
+  color: var(--text-faint);
+}
+
+.find-count {
+  flex: none;
+  padding: 0 5px 0 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.find-count.is-empty {
+  color: var(--danger);
+}
+
+.find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-dim);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.find-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.find-btn:hover:not(:disabled) {
+  background: var(--chrome-2);
+  color: var(--text);
+}
+
+.find-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.find-results {
+  max-height: 288px;
+  overflow-y: auto;
+  padding: 5px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.find-results[hidden] {
+  display: none;
+}
+
+.find-result {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.find-result:hover {
+  background: var(--paper-sunken);
+}
+
+.find-result.is-active {
+  background: var(--accent-soft);
+}
+
+.find-result-page {
+  flex: none;
+  min-width: 34px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.find-result.is-active .find-result-page {
+  color: var(--info-soft);
+}
+
+.find-result-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.find-result.is-active .find-result-text {
+  color: var(--text);
+}
+
+.find-result-text mark {
+  background: color-mix(in srgb, #facc15 46%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.find-empty {
+  padding: 12px 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+/* Search highlight layer over the page (percent-positioned, so it scales
+   with zoom and rotation automatically). */
+.search-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.search-hit {
+  position: absolute;
+  border-radius: 2px;
+  background: rgba(250, 204, 21, 0.34);
+  box-shadow: 0 0 0 1px rgba(202, 138, 4, 0.35);
+}
+
+.search-hit.is-active {
+  background: rgba(245, 158, 11, 0.52);
+  box-shadow: 0 0 0 1.5px rgba(180, 83, 9, 0.85);
+}
+
+/* Thumbnail selection + drag reorder */
+.thumb {
+  position: relative;
+}
+
+.thumb.is-dragging {
+  opacity: 0.4;
+}
+
+.thumb-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  display: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  background: var(--paper-raised);
+  color: transparent;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 3px rgba(38, 35, 31, 0.16);
+}
+
+.thumb-list.is-select-mode .thumb-check,
+.thumb.is-selected .thumb-check {
+  display: grid;
+}
+
+.thumb.is-selected .thumb-check {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.thumb.is-selected .thumb-frame {
+  box-shadow: 0 0 0 2px var(--accent), 0 4px 14px rgba(38, 35, 31, 0.16);
+}
+
+.thumb.drop-before::before,
+.thumb.drop-after::before {
+  content: '';
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  z-index: 3;
+}
+
+.thumb.drop-before::before {
+  top: -8px;
+}
+
+.thumb.drop-after::before {
+  bottom: -8px;
+}
+
+body.present-mode .find-bar,
+body.present-mode #pages-menu {
+  display: none;
+}
+
+.page-menu-toggle.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+body.theme-dark .search-hit {
+  background: rgba(250, 204, 21, 0.26);
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.42);
+}
+
+body.theme-dark .search-hit.is-active {
+  background: rgba(245, 158, 11, 0.42);
+  box-shadow: 0 0 0 1.5px rgba(251, 191, 36, 0.85);
+}
+
+body.theme-dark .find-result-text mark {
+  background: color-mix(in srgb, #facc15 34%, transparent);
+  color: #f6f2ea;
 }

@@ -87,21 +87,14 @@
           </button>
         </div>
 
-        <span class="sep" aria-hidden="true"></span>
-
-        <div class="group size-group" role="group" aria-label="Stroke size">
+        <div class="group size-group" role="group" aria-label="Stroke size and tool settings">
           <span class="size-preview" aria-hidden="true"><span id="size-dot"></span></span>
           <input type="range" id="size-slider" min="0.5" max="8" step="0.25" value="2" aria-label="Stroke size">
           <span id="size-value" class="size-value">2 pt</span>
+          <button id="btn-tool-settings" class="icon-btn settings-toggle" type="button" title="Tool settings — stabilisation, thickness, gestures" aria-label="Tool settings" aria-pressed="false" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h6"/><path d="M14 6h6"/><circle cx="12" cy="6" r="2"/><path d="M4 12h11"/><path d="M19 12h1"/><circle cx="17" cy="12" r="2"/><path d="M4 18h3"/><path d="M11 18h9"/><circle cx="9" cy="18" r="2"/></svg>
+          </button>
         </div>
-
-        <span class="sep" aria-hidden="true"></span>
-
-        <button id="btn-tool-settings" class="icon-btn settings-toggle" type="button" title="Tool settings — stabilisation, thickness, gestures" aria-label="Tool settings" aria-pressed="false" disabled>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h6"/><path d="M14 6h6"/><circle cx="12" cy="6" r="2"/><path d="M4 12h11"/><path d="M19 12h1"/><circle cx="17" cy="12" r="2"/><path d="M4 18h3"/><path d="M11 18h9"/><circle cx="9" cy="18" r="2"/></svg>
-        </button>
-
-        <span class="sep" aria-hidden="true"></span>
 
         <div class="group history-group" role="group" aria-label="History">
           <button id="btn-undo" class="icon-btn" type="button" title="Undo (⌘Z)" aria-label="Undo" disabled>
@@ -112,6 +105,14 @@
           </button>
           <button id="btn-clear" class="icon-btn" type="button" title="Clear annotations on the current page" aria-label="Clear annotations on the current page" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
+          </button>
+        </div>
+
+        <span class="sep" aria-hidden="true"></span>
+
+        <div class="group pages-group" role="group" aria-label="Page actions">
+          <button id="btn-pages" class="icon-btn page-menu-toggle" type="button" title="Page actions — insert, delete, reorder, rotate, extract" aria-label="Page actions" aria-haspopup="menu" aria-expanded="false" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="12" height="16" rx="2"/><path d="M8 21h10a2 2 0 0 0 2-2V8"/><path d="M10 8v6"/><path d="M7 11h6"/></svg>
           </button>
         </div>
 
@@ -137,7 +138,10 @@
 
         <span class="sep" aria-hidden="true"></span>
 
-        <div class="group view-group" role="group" aria-label="View modes">
+        <div class="group view-group" role="group" aria-label="View and search">
+          <button id="btn-find" class="icon-btn" type="button" title="Find in PDF (⌘F)" aria-label="Find in PDF" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
           <button id="btn-present" class="icon-btn" type="button" title="Rotate &amp; focus — rotates the PDF 90° in fullscreen with a floating pen bar" aria-label="Rotate and focus" aria-pressed="false" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
           </button>
@@ -261,6 +265,24 @@
         <div id="pages"></div>
       </div>
 
+      <div id="find-bar" class="find-bar" role="search" hidden>
+        <div class="find-row">
+          <svg class="find-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="find-input" class="find-input" type="text" placeholder="Search words or phrases…" autocomplete="off" spellcheck="false" aria-label="Search in PDF">
+          <span id="find-count" class="find-count" aria-live="polite"></span>
+          <button id="find-prev" class="find-btn" type="button" title="Previous match (⇧⌘G)" aria-label="Previous match" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+          </button>
+          <button id="find-next" class="find-btn" type="button" title="Next match (⌘G)" aria-label="Next match" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button id="find-close" class="find-btn" type="button" title="Close search (Esc)" aria-label="Close search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div id="find-results" class="find-results" role="listbox" aria-label="Search results" hidden></div>
+      </div>
+
       <section id="home" aria-label="Library">
         <div class="home-inner">
           <header class="home-head">
@@ -332,7 +354,7 @@
   <div id="drop-overlay" hidden>
     <div class="drop-overlay-inner">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-      <span>Drop PDF to open</span>
+      <span>Drop PDF to open · drop a folder to import it</span>
     </div>
   </div>
 
@@ -359,6 +381,41 @@
   </div>
 
   <div id="context-menu" class="context-menu" role="menu" hidden></div>
+
+  <div id="pages-menu" class="pages-menu" role="menu" aria-label="Page actions" hidden>
+    <div class="pages-menu-label">Insert</div>
+    <button class="menu-item" type="button" role="menuitem" data-page-action="insert-before">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 8v6"/><path d="M9 11h6"/></svg>
+      <span>Blank page before current</span>
+    </button>
+    <button class="menu-item" type="button" role="menuitem" data-page-action="insert-after">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 8v6"/><path d="M9 11h6"/></svg>
+      <span>Blank page after current</span>
+    </button>
+    <div class="pages-menu-sep" role="separator"></div>
+    <div class="pages-menu-label">Arrange</div>
+    <button class="menu-item" type="button" role="menuitem" data-page-action="select-pages">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>
+      <span id="pages-select-label">Select pages…</span>
+    </button>
+    <button class="menu-item" type="button" role="menuitem" data-page-action="rotate-cw">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/></svg>
+      <span>Rotate page 90° clockwise</span>
+    </button>
+    <button class="menu-item" type="button" role="menuitem" data-page-action="rotate-ccw">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36"/><path d="M3 4v5h5"/></svg>
+      <span>Rotate page 90° counter-clockwise</span>
+    </button>
+    <button class="menu-item danger" type="button" role="menuitem" data-page-action="delete">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
+      <span id="pages-delete-label">Delete current page</span>
+    </button>
+    <button class="menu-item" type="button" role="menuitem" data-page-action="extract">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6"/><path d="m9 15 3 3 3-3"/></svg>
+      <span id="pages-extract-label">Extract current page as PDF…</span>
+    </button>
+    <p class="pages-menu-tip">Drag page thumbnails to reorder them.</p>
+  </div>
 
   <div id="color-picker" class="color-picker" role="dialog" aria-label="Colour picker" tabindex="-1" hidden>
     <div class="cp-head">

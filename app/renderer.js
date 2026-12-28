@@ -264,6 +264,19 @@
   const floatZoomValue = $('#float-zoom-value');
   const floatFitPage = $('#float-fit-page');
   const btnExitFullscreen = $('#btn-exit-fullscreen');
+  const btnFind = $('#btn-find');
+  const btnPages = $('#btn-pages');
+  const pagesMenu = $('#pages-menu');
+  const pagesSelectLabel = $('#pages-select-label');
+  const pagesDeleteLabel = $('#pages-delete-label');
+  const pagesExtractLabel = $('#pages-extract-label');
+  const findBar = $('#find-bar');
+  const findInput = $('#find-input');
+  const findCount = $('#find-count');
+  const findPrev = $('#find-prev');
+  const findNext = $('#find-next');
+  const findClose = $('#find-close');
+  const findResults = $('#find-results');
 
   const notebookOverlay = $('#notebook-overlay');
   const notebookName = $('#notebook-name');
@@ -338,6 +351,9 @@
     presentation: false,
     rotate: 0,
     fullscreenView: false,
+    // Regular-view page management: selected page numbers + selection mode.
+    selectedPages: new Set(),
+    pageSelectMode: false,
   };
 
   // Runtime-only state (not persisted)
@@ -375,6 +391,27 @@
   let homeFolder = null;
   let renameState = null;
   let dragItemId = null;
+  let dragFolderId = null;
+  // Page management (regular view): drag reorder + async operation guard.
+  let dragPageNum = null;
+  let pageOpBusy = false;
+  // Full-text search runtime state.
+  let findOpen = false;
+  let findQueryText = '';
+  let findMatches = [];
+  let findIndex = -1;
+  let findSearchToken = 0;
+  let findDebounceTimer = 0;
+  let findSearching = false;
+  let findSearchPromise = null;
+  let findNavigated = false;
+  let pagesMenuOpen = false;
+  let thumbAnchor = null;
+  let thumbDropPos = null;
+  // Extracted page text models per open document (cleared on close/reload).
+  const pageTextModels = new Map();
+  // Performance counters for the cached page-text model (search reuse).
+  const perfStats = { textModelsBuilt: 0, textModelHits: 0 };
   let notebookCreateBusy = false;
   // In-app colour picker runtime state (the hidden colour inputs remain the
   // scriptable source of truth for tests and keyboard/automation hooks).
@@ -860,22 +897,38 @@
   function positionColorPicker() {
     if (!colorPicker || !colorPickerTrigger || colorPicker.hidden) return;
     const r = colorPickerTrigger.getBoundingClientRect();
-    const pr = colorPicker.getBoundingClientRect();
+    // Layout dimensions (unaffected by the presentation rotation).
+    const W = colorPicker.offsetWidth || 236;
+    const H = colorPicker.offsetHeight || 300;
     const gap = 8;
     const margin = 10;
     let left;
     let top;
-    if (colorPickerTrigger.closest('#float-bar')) {
-      // Presentation rail sits on the right edge: open toward the page.
-      left = r.left - pr.width - gap;
-      if (left < margin) left = r.right + gap;
-      top = r.top + r.height / 2 - pr.height / 2;
+    const inFloatBar = !!colorPickerTrigger.closest('#float-bar');
+    if (inFloatBar) {
+      // In Rotate & Focus the popover is rotated 90° clockwise with its
+      // transform-origin at the top-left corner. Its visual box is H wide ×
+      // W tall and spans (left - H … left, top … top + W). Position that
+      // visual box beside the floating rail trigger.
+      const visW = H;
+      const visH = W;
+      // Rail sits on the right edge: open toward the page (left of the rail),
+      // using the rail's own edge so the rotated popover clears it.
+      const railEl = colorPickerTrigger.closest('#float-bar');
+      const railRect = railEl ? railEl.getBoundingClientRect() : null;
+      let vLeft = (railRect ? railRect.left : r.left) - gap - visW;
+      if (vLeft < margin) vLeft = r.right + gap;
+      let vTop = r.top + r.height / 2 - visH / 2;
+      vLeft = clamp(vLeft, margin, Math.max(margin, window.innerWidth - margin - visW));
+      vTop = clamp(vTop, margin, Math.max(margin, window.innerHeight - margin - visH));
+      left = vLeft + H;
+      top = vTop;
     } else {
       left = r.left;
       top = r.bottom + gap;
+      left = clamp(left, margin, Math.max(margin, window.innerWidth - margin - W));
+      top = clamp(top, margin, Math.max(margin, window.innerHeight - margin - H));
     }
-    left = clamp(left, margin, Math.max(margin, window.innerWidth - margin - pr.width));
-    top = clamp(top, margin, Math.max(margin, window.innerHeight - margin - pr.height));
     colorPicker.style.left = `${Math.round(left)}px`;
     colorPicker.style.top = `${Math.round(top)}px`;
   }
@@ -889,6 +942,7 @@
     }
     closeLibMenus();
     closeFloatToolMenu();
+    closePagesMenu();
     setSettingsOpen(false);
     colorPickerTrigger = trigger;
     const slotColor = normalizeHex(floatPalette.colors[floatPalette.slot] || activeColor());
@@ -935,16 +989,38 @@
     setFloatSlotColor(pickerHex);
   }
 
+  function pickerIsRotated() {
+    return !!(state.presentation && state.rotate === 90);
+  }
+
+  // Converts a pointer position into normalised local (0..1) coordinates
+  // within `el`. In Rotate & Focus the picker is turned 90° clockwise, so the
+  // element's bounding box has swapped axes: local x runs down the screen and
+  // local y runs right-to-left.
+  function pointerLocalFraction(el, e) {
+    const r = el.getBoundingClientRect();
+    if (pickerIsRotated()) {
+      return {
+        fx: clamp((e.clientY - r.top) / Math.max(1, r.height), 0, 1),
+        fy: clamp((r.right - e.clientX) / Math.max(1, r.width), 0, 1),
+      };
+    }
+    return {
+      fx: clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1),
+      fy: clamp((e.clientY - r.top) / Math.max(1, r.height), 0, 1),
+    };
+  }
+
   function updatePickerFromPointer(e, kind) {
     if (kind === 'field') {
       if (!cpField) return;
-      const r = cpField.getBoundingClientRect();
-      pickerHsv.s = clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1);
-      pickerHsv.v = 1 - clamp((e.clientY - r.top) / Math.max(1, r.height), 0, 1);
+      const { fx, fy } = pointerLocalFraction(cpField, e);
+      pickerHsv.s = fx;
+      pickerHsv.v = 1 - fy;
     } else {
       if (!cpHue) return;
-      const r = cpHue.getBoundingClientRect();
-      pickerHsv.h = Math.min(359.999, clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1) * 360);
+      const { fx } = pointerLocalFraction(cpHue, e);
+      pickerHsv.h = Math.min(359.999, fx * 360);
     }
     applyPickerHsv();
   }
@@ -1269,7 +1345,10 @@
 
   function setSettingsOpen(open) {
     const next = !!open && !!state.pdfDoc && !(state.loading || state.exporting);
-    if (next) closeColorPicker({ restoreFocus: false });
+    if (next) {
+      closeColorPicker({ restoreFocus: false });
+      closePagesMenu();
+    }
     state.settingsOpen = next;
     syncSettingsUI();
   }
@@ -1413,8 +1492,14 @@
     btnZoomOut.disabled = !controlsEnabled;
     btnFit.disabled = !controlsEnabled;
     if (btnFitPage) btnFitPage.disabled = !controlsEnabled;
+    if (btnFind) btnFind.disabled = !controlsEnabled || !!state.presentation;
+    if (btnPages) btnPages.disabled = !controlsEnabled || !!state.presentation;
     if (btnPresent) btnPresent.disabled = !controlsEnabled;
     if (btnFullscreen) btnFullscreen.disabled = !controlsEnabled;
+    if (!controlsEnabled || state.presentation) {
+      if (pagesMenuOpen) closePagesMenu();
+    }
+    syncPagesMenuUI();
     for (const slider of floatSizeSliders) slider.disabled = !controlsEnabled;
     if (floatZoomOut) floatZoomOut.disabled = !controlsEnabled;
     if (floatZoomIn) floatZoomIn.disabled = !controlsEnabled;
@@ -2091,7 +2176,12 @@
       const numEl = document.createElement('span');
       numEl.className = 'thumb-num';
       numEl.textContent = String(page.num);
-      btn.append(frame, numEl);
+      const check = document.createElement('span');
+      check.className = 'thumb-check';
+      check.textContent = '✓';
+      check.setAttribute('aria-hidden', 'true');
+      btn.append(frame, numEl, check);
+      btn.draggable = true;
       frag.appendChild(btn);
       thumbEls.set(page.num, { btn, canvas });
     }
@@ -3258,6 +3348,10 @@
     const present = !!state.presentation;
     const fsView = !!state.fullscreenView;
     if (!present && floatMenuTool) floatMenuTool = null;
+    if (present) {
+      if (findOpen) closeFind();
+      if (pagesMenuOpen) closePagesMenu();
+    }
     document.body.classList.toggle('present-mode', present);
     document.body.classList.toggle('fullscreen-view', fsView);
     document.body.classList.toggle('rotate-90', present && state.rotate === 90);
@@ -3273,6 +3367,9 @@
       btnFullscreen.classList.toggle('is-active', fsView);
       btnFullscreen.setAttribute('aria-pressed', fsView ? 'true' : 'false');
     }
+    const canUse = !!state.pdfDoc && !state.loading && !state.exporting;
+    if (btnFind) btnFind.disabled = !canUse || present;
+    if (btnPages) btnPages.disabled = !canUse || present;
   }
 
   async function requestAppFullscreen(flag) {
@@ -3328,6 +3425,8 @@
     if (!state.pdfDoc || state.loading || state.exporting) return false;
     if (state.presentation) return true;
     closeColorPicker({ restoreFocus: false });
+    closeFind();
+    closePagesMenu();
     const keepPage = state.currentPage || 1;
     const wasFullscreenView = state.fullscreenView;
     state.fullscreenView = false;
@@ -3986,8 +4085,13 @@
   // Thumbnail generation (PDF bytes -> JPEG data URL for the library)
   // ---------------------------------------------------------------------
 
-  async function renderThumbnailFromBytes(bytes) {
+  // Opens a PDF once to learn its page count and capture a small first-page
+  // JPEG thumbnail for the library card. Used by notebook creation and by
+  // Finder folder import.
+  async function analyzePdfBytes(bytes) {
     let doc = null;
+    let pageCount = 0;
+    let thumb = null;
     try {
       const arr = toUint8Array(bytes);
       const params = {
@@ -3997,6 +4101,7 @@
         standardFontDataUrl: new URL('vendor/standard_fonts/', window.location.href).href,
       };
       doc = await pdfjsLib.getDocument(params).promise;
+      pageCount = doc.numPages || 0;
       const page = await doc.getPage(1);
       const baseVp = page.getViewport({ scale: 1 });
       const scale = 360 / Math.max(1, baseVp.width);
@@ -4008,10 +4113,9 @@
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport: vp, background: '#ffffff' }).promise;
-      return canvas.toDataURL('image/jpeg', 0.82);
+      thumb = canvas.toDataURL('image/jpeg', 0.82);
     } catch (err) {
       console.warn('Thumbnail generation failed', err);
-      return null;
     } finally {
       if (doc) {
         try {
@@ -4019,6 +4123,12 @@
         } catch (_) {}
       }
     }
+    return { pageCount, thumb };
+  }
+
+  async function renderThumbnailFromBytes(bytes) {
+    const info = await analyzePdfBytes(bytes);
+    return info.thumb;
   }
 
   // ---------------------------------------------------------------------
@@ -4294,6 +4404,874 @@
   }
 
   // ---------------------------------------------------------------------
+  // Full-text search (⌘F)
+  // ---------------------------------------------------------------------
+
+  function normalizeFindText(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  // Extracts and caches a page's text with per-item geometry (viewport scale
+  // 1) so repeated searches never re-parse the same page.
+  async function getPageTextModel(page) {
+    if (!page || !page.pageProxy) return { text: '', entries: [] };
+    const cached = pageTextModels.get(page.num);
+    if (cached) {
+      perfStats.textModelHits++;
+      return cached;
+    }
+    perfStats.textModelsBuilt++;
+    const model = { text: '', entries: [] };
+    let content = null;
+    try {
+      content = await page.pageProxy.getTextContent();
+    } catch (_) {
+      content = null;
+    }
+    if (content && Array.isArray(content.items)) {
+      let vpt = page.viewportTransform;
+      try {
+        vpt = page.pageProxy.getViewport({ scale: 1 }).transform;
+      } catch (_) {}
+      let text = '';
+      for (const item of content.items) {
+        if (!item || typeof item.str !== 'string') continue;
+        const norm = item.str.replace(/\s+/g, ' ');
+        if (!norm) continue;
+        if (text && !text.endsWith(' ')) text += ' ';
+        const start = text.length;
+        text += norm;
+        const it = item.transform || [1, 0, 0, 1, 0, 0];
+        const tx = [
+          vpt[0] * it[0] + vpt[2] * it[1],
+          vpt[1] * it[0] + vpt[3] * it[1],
+          vpt[0] * it[2] + vpt[2] * it[3],
+          vpt[1] * it[2] + vpt[3] * it[3],
+          vpt[0] * it[4] + vpt[2] * it[5] + vpt[4],
+          vpt[1] * it[4] + vpt[3] * it[5] + vpt[5],
+        ];
+        // PDF.js reports `width` already in viewport units, while the
+        // transform's x-axis carries the font scale: use its unit direction
+        // so highlights line up on horizontal, rotated and skewed text alike.
+        const axisLen = Math.hypot(tx[0], tx[1]) || 1;
+        model.entries.push({
+          start,
+          end: start + norm.length,
+          len: norm.length,
+          box: {
+            ox: tx[4],
+            oy: tx[5],
+            ux: tx[0] / axisLen,
+            uy: tx[1] / axisLen,
+            bx: tx[2],
+            by: tx[3],
+            width: Number(item.width) || 0,
+          },
+        });
+      }
+      model.text = text.toLowerCase();
+    }
+    if (state.pdfDoc && page.pageProxy) pageTextModels.set(page.num, model);
+    return model;
+  }
+
+  function buildFindMatch(page, model, start, end, index) {
+    const rects = [];
+    const dimW = page.pdfWidth || 1;
+    const dimH = page.pdfHeight || 1;
+    for (const en of model.entries) {
+      if (en.end <= start || en.start >= end) continue;
+      const f0 = Math.max(0, start - en.start) / en.len;
+      const f1 = Math.min(en.len, end - en.start) / en.len;
+      if (f1 <= f0) continue;
+      const b = en.box;
+      const d0 = b.width * f0;
+      const d1 = b.width * f1;
+      const pts = [
+        [b.ox + b.ux * d0, b.oy + b.uy * d0],
+        [b.ox + b.ux * d1, b.oy + b.uy * d1],
+        [b.ox + b.ux * d0 + b.bx, b.oy + b.uy * d0 + b.by],
+        [b.ox + b.ux * d1 + b.bx, b.oy + b.uy * d1 + b.by],
+      ];
+      let x0 = Infinity;
+      let y0 = Infinity;
+      let x1 = -Infinity;
+      let y1 = -Infinity;
+      for (const [x, y] of pts) {
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (x > x1) x1 = x;
+        if (y > y1) y1 = y;
+      }
+      x0 = clamp(x0, 0, dimW);
+      x1 = clamp(x1, 0, dimW);
+      y0 = clamp(y0, 0, dimH);
+      y1 = clamp(y1, 0, dimH);
+      if (x1 - x0 > 0.2 && y1 - y0 > 0.2) rects.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    }
+    const raw = model.text;
+    return {
+      index,
+      pageNum: page.num,
+      start,
+      end,
+      pageW: dimW,
+      pageH: dimH,
+      rects,
+      before: raw.slice(Math.max(0, start - 28), start),
+      match: raw.slice(start, end),
+      after: raw.slice(end, Math.min(raw.length, end + 44)),
+    };
+  }
+
+  function clearSearchHighlights() {
+    for (const layer of pagesEl.querySelectorAll('.search-layer')) layer.remove();
+  }
+
+  function renderSearchHighlights() {
+    clearSearchHighlights();
+    const layers = new Map();
+    for (const m of findMatches) {
+      const page = getPage(m.pageNum);
+      if (!page || !page.wrapper || !m.rects.length) continue;
+      let layer = layers.get(m.pageNum);
+      if (!layer) {
+        layer = document.createElement('div');
+        layer.className = 'search-layer';
+        layer.dataset.page = String(m.pageNum);
+        page.wrapper.appendChild(layer);
+        layers.set(m.pageNum, layer);
+      }
+      for (const r of m.rects) {
+        const hit = document.createElement('div');
+        hit.className = 'search-hit' + (m.index === findIndex ? ' is-active' : '');
+        hit.dataset.matchIndex = String(m.index);
+        hit.style.left = `${((r.x / m.pageW) * 100).toFixed(3)}%`;
+        hit.style.top = `${((r.y / m.pageH) * 100).toFixed(3)}%`;
+        hit.style.width = `${((r.w / m.pageW) * 100).toFixed(3)}%`;
+        hit.style.height = `${((r.h / m.pageH) * 100).toFixed(3)}%`;
+        layer.appendChild(hit);
+      }
+    }
+  }
+
+  function updateFindCount() {
+    if (!findCount) return;
+    const q = normalizeFindText(findInput ? findInput.value : '');
+    if (!q) {
+      findCount.textContent = '';
+      findCount.classList.remove('is-empty');
+    } else if (findSearching) {
+      findCount.textContent = 'Searching…';
+      findCount.classList.remove('is-empty');
+    } else if (!findMatches.length) {
+      findCount.textContent = 'No matches';
+      findCount.classList.add('is-empty');
+    } else {
+      findCount.textContent = `${findIndex + 1} / ${findMatches.length}`;
+      findCount.classList.remove('is-empty');
+    }
+    const canNav = !findSearching && findMatches.length > 0;
+    if (findPrev) findPrev.disabled = !canNav;
+    if (findNext) findNext.disabled = !canNav;
+  }
+
+  function renderFindResults() {
+    if (!findResults) return;
+    findResults.innerHTML = '';
+    const q = normalizeFindText(findInput ? findInput.value : '');
+    if (!findOpen || !q) {
+      findResults.hidden = true;
+      return;
+    }
+    findResults.hidden = false;
+    if (findSearching) {
+      const note = document.createElement('div');
+      note.className = 'find-empty';
+      note.textContent = 'Searching…';
+      findResults.appendChild(note);
+      return;
+    }
+    if (!findMatches.length) {
+      const note = document.createElement('div');
+      note.className = 'find-empty';
+      note.textContent = 'No matches in this document';
+      findResults.appendChild(note);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const MAX_ROWS = 300;
+    for (const m of findMatches.slice(0, MAX_ROWS)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'find-result' + (m.index === findIndex ? ' is-active' : '');
+      btn.dataset.matchIndex = String(m.index);
+      btn.setAttribute('role', 'option');
+      const pg = document.createElement('span');
+      pg.className = 'find-result-page';
+      pg.textContent = `p. ${m.pageNum}`;
+      const tx = document.createElement('span');
+      tx.className = 'find-result-text';
+      tx.appendChild(document.createTextNode(m.before));
+      const mark = document.createElement('mark');
+      mark.textContent = m.match;
+      tx.appendChild(mark);
+      tx.appendChild(document.createTextNode(m.after));
+      btn.append(pg, tx);
+      btn.addEventListener('click', () => jumpToFindMatch(m.index, true));
+      frag.appendChild(btn);
+    }
+    findResults.appendChild(frag);
+    if (findMatches.length > MAX_ROWS) {
+      const note = document.createElement('div');
+      note.className = 'find-empty';
+      note.textContent = `+${findMatches.length - MAX_ROWS} more — use Next (⌘G)`;
+      findResults.appendChild(note);
+    }
+  }
+
+  function runFindSearch() {
+    const query = normalizeFindText(findInput ? findInput.value : '');
+    const token = ++findSearchToken;
+    clearSearchHighlights();
+    findQueryText = query;
+    findMatches = [];
+    findIndex = -1;
+    findNavigated = false;
+    if (!query || !state.pdfDoc) {
+      findSearching = false;
+      findSearchPromise = null;
+      updateFindCount();
+      renderFindResults();
+      return Promise.resolve([]);
+    }
+    findSearching = true;
+    updateFindCount();
+    renderFindResults();
+    const pages = state.pages.slice();
+    findSearchPromise = (async () => {
+      const found = [];
+      for (const page of pages) {
+        if (token !== findSearchToken) return [];
+        const model = await getPageTextModel(page);
+        if (token !== findSearchToken) return [];
+        if (model && model.text && model.text.length >= query.length) {
+          let from = 0;
+          while (from <= model.text.length - query.length) {
+            const idx = model.text.indexOf(query, from);
+            if (idx < 0) break;
+            found.push(buildFindMatch(page, model, idx, idx + query.length, found.length));
+            from = idx + Math.max(1, query.length);
+          }
+        }
+      }
+      if (token !== findSearchToken) return [];
+      findMatches = found;
+      findSearching = false;
+      findSearchPromise = null;
+      if (findMatches.length) {
+        let startIdx = findMatches.findIndex((m) => m.pageNum >= (state.currentPage || 1));
+        if (startIdx < 0) startIdx = 0;
+        findIndex = startIdx;
+      }
+      renderSearchHighlights();
+      renderFindResults();
+      updateFindCount();
+      return findMatches;
+    })();
+    return findSearchPromise;
+  }
+
+  function setActiveFindHighlight() {
+    for (const el of pagesEl.querySelectorAll('.search-hit')) {
+      el.classList.toggle('is-active', el.dataset.matchIndex === String(findIndex));
+    }
+    for (const el of findResults ? findResults.querySelectorAll('.find-result') : []) {
+      const on = el.dataset.matchIndex === String(findIndex);
+      el.classList.toggle('is-active', on);
+      if (on) {
+        try {
+          el.scrollIntoView({ block: 'nearest' });
+        } catch (_) {}
+      }
+    }
+  }
+
+  function jumpToFindMatch(index, scroll) {
+    if (!findMatches.length) return false;
+    const n = findMatches.length;
+    findIndex = ((Math.round(Number(index) || 0) % n) + n) % n;
+    findNavigated = true;
+    setActiveFindHighlight();
+    updateFindCount();
+    const m = findMatches[findIndex];
+    if (scroll) {
+      if (state.presentation) {
+        // Search bar is only available outside Rotate & Focus.
+      } else {
+        scrollToPageNumber(m.pageNum);
+        const page = getPage(m.pageNum);
+        if (page && page.wrapper && m.rects.length) {
+          const first = m.rects[0];
+          const pr = page.wrapper.getBoundingClientRect();
+          const vr = viewer.getBoundingClientRect();
+          const relY = (first.y + first.h / 2) / (m.pageH || 1);
+          const targetTop = pr.top + relY * pr.height;
+          if (!isRotatedView()) {
+            viewer.scrollTop += targetTop - (vr.top + vr.height * 0.32);
+          }
+          updatePageIndicator();
+          activateVisiblePages();
+        }
+      }
+    }
+    return true;
+  }
+
+  async function findStep(direction) {
+    if (!state.pdfDoc || state.loading || state.exporting) return false;
+    if (!findOpen) {
+      openFind();
+      if (!normalizeFindText(findInput ? findInput.value : '')) return false;
+    }
+    const q = normalizeFindText(findInput ? findInput.value : '');
+    if (!q) return false;
+    if (findDebounceTimer) {
+      clearTimeout(findDebounceTimer);
+      findDebounceTimer = 0;
+      await runFindSearch();
+    } else if (findSearching && findSearchPromise) {
+      await findSearchPromise;
+    } else if (findQueryText !== q) {
+      await runFindSearch();
+    }
+    if (!findMatches.length) return false;
+    if (!findNavigated && findIndex >= 0) return jumpToFindMatch(findIndex, true);
+    return jumpToFindMatch(findIndex + (direction < 0 ? -1 : 1), true);
+  }
+
+  function scheduleFindSearch() {
+    clearTimeout(findDebounceTimer);
+    findDebounceTimer = setTimeout(() => {
+      findDebounceTimer = 0;
+      runFindSearch();
+    }, 140);
+  }
+
+  function openFind() {
+    if (state.presentation) {
+      toast('Exit Rotate & Focus to search', 'info', 2200);
+      return false;
+    }
+    if (!state.pdfDoc || state.loading || state.exporting || state.notebookModalOpen) return false;
+    if (findOpen && findBar && !findBar.hidden) {
+      if (findInput) {
+        findInput.focus({ preventScroll: true });
+        findInput.select();
+      }
+      return true;
+    }
+    closeLibMenus();
+    closePagesMenu();
+    if (colorPickerIsOpen()) closeColorPicker({ restoreFocus: false });
+    setSettingsOpen(false);
+    findOpen = true;
+    if (findBar) findBar.hidden = false;
+    if (btnFind) {
+      btnFind.classList.add('is-active');
+      btnFind.setAttribute('aria-pressed', 'true');
+    }
+    if (findInput) {
+      findInput.focus({ preventScroll: true });
+      findInput.select();
+    }
+    const q = normalizeFindText(findInput ? findInput.value : '');
+    if (q) {
+      if (findQueryText !== q || !findMatches.length) runFindSearch();
+      else {
+        renderFindResults();
+        updateFindCount();
+      }
+    } else {
+      renderFindResults();
+      updateFindCount();
+    }
+    return true;
+  }
+
+  function closeFind(resetInput) {
+    clearTimeout(findDebounceTimer);
+    findDebounceTimer = 0;
+    findSearchToken++;
+    findSearching = false;
+    findSearchPromise = null;
+    findOpen = false;
+    findMatches = [];
+    findIndex = -1;
+    findQueryText = '';
+    findNavigated = false;
+    if (findBar) findBar.hidden = true;
+    if (findResults) {
+      findResults.hidden = true;
+      findResults.innerHTML = '';
+    }
+    clearSearchHighlights();
+    if (btnFind) {
+      btnFind.classList.remove('is-active');
+      btnFind.setAttribute('aria-pressed', 'false');
+    }
+    if (findInput) {
+      if (resetInput) findInput.value = '';
+      if (document.activeElement === findInput) findInput.blur();
+    }
+    if (findCount) {
+      findCount.textContent = '';
+      findCount.classList.remove('is-empty');
+    }
+    if (findPrev) findPrev.disabled = true;
+    if (findNext) findNext.disabled = true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Page management (regular view): insert / delete / reorder / rotate /
+  // extract. All operations rebuild the base PDF with pdf-lib and reload the
+  // document with annotations remapped (and transformed on rotation).
+  // ---------------------------------------------------------------------
+
+  function closePagesMenu() {
+    if (!pagesMenu) return;
+    pagesMenuOpen = false;
+    pagesMenu.hidden = true;
+    if (btnPages) {
+      btnPages.setAttribute('aria-expanded', 'false');
+      btnPages.classList.toggle('is-active', !!state.pageSelectMode);
+    }
+  }
+
+  function positionPagesMenu() {
+    if (!pagesMenu || pagesMenu.hidden || !btnPages) return;
+    const r = btnPages.getBoundingClientRect();
+    const pr = pagesMenu.getBoundingClientRect();
+    const margin = 10;
+    let left = r.left;
+    let top = r.bottom + 6;
+    left = clamp(left, margin, Math.max(margin, window.innerWidth - margin - pr.width));
+    top = clamp(top, margin, Math.max(margin, window.innerHeight - margin - pr.height));
+    pagesMenu.style.left = `${Math.round(left)}px`;
+    pagesMenu.style.top = `${Math.round(top)}px`;
+  }
+
+  function syncPagesMenuUI() {
+    if (!pagesMenu) return;
+    const selectedCount = state.selectedPages.size;
+    const usingSelection = state.pageSelectMode && selectedCount > 0;
+    if (pagesSelectLabel) {
+      pagesSelectLabel.textContent = state.pageSelectMode
+        ? selectedCount
+          ? `Done selecting (${selectedCount})`
+          : 'Done selecting'
+        : 'Select pages…';
+    }
+    if (pagesDeleteLabel) {
+      pagesDeleteLabel.textContent = usingSelection
+        ? `Delete ${selectedCount} selected page${selectedCount === 1 ? '' : 's'}`
+        : 'Delete current page';
+    }
+    if (pagesExtractLabel) {
+      pagesExtractLabel.textContent = usingSelection
+        ? `Extract ${selectedCount} page${selectedCount === 1 ? '' : 's'} as PDF…`
+        : 'Extract current page as PDF…';
+    }
+    const busy = state.loading || state.exporting || pageOpBusy || !state.pdfDoc || state.presentation;
+    for (const btn of pagesMenu.querySelectorAll('[data-page-action]')) {
+      const act = btn.dataset.pageAction;
+      let disabled = !!busy;
+      if (act === 'delete') {
+        disabled = disabled || (usingSelection ? selectedCount >= state.numPages : state.numPages <= 1);
+      }
+      btn.disabled = disabled;
+      if (act === 'select-pages') btn.classList.toggle('is-active', !!state.pageSelectMode);
+    }
+  }
+
+  function openPagesMenu() {
+    if (!pagesMenu || !state.pdfDoc || state.loading || state.exporting || pageOpBusy || state.presentation) return false;
+    closeLibMenus();
+    if (colorPickerIsOpen()) closeColorPicker({ restoreFocus: false });
+    setSettingsOpen(false);
+    syncPagesMenuUI();
+    pagesMenuOpen = true;
+    pagesMenu.hidden = false;
+    if (btnPages) {
+      btnPages.setAttribute('aria-expanded', 'true');
+      btnPages.classList.add('is-active');
+    }
+    positionPagesMenu();
+    return true;
+  }
+
+  function togglePagesMenu() {
+    if (pagesMenuOpen) closePagesMenu();
+    else openPagesMenu();
+  }
+
+  function syncThumbSelectionUI() {
+    if (thumbList) thumbList.classList.toggle('is-select-mode', !!state.pageSelectMode);
+    for (const [num, rec] of thumbEls) {
+      const on = state.selectedPages.has(num);
+      rec.btn.classList.toggle('is-selected', on);
+      if (on) rec.btn.setAttribute('aria-pressed', 'true');
+      else rec.btn.removeAttribute('aria-pressed');
+    }
+    if (btnPages) btnPages.classList.toggle('is-active', pagesMenuOpen || !!state.pageSelectMode);
+    syncPagesMenuUI();
+  }
+
+  function setPageSelectMode(on) {
+    if (on && (!state.pdfDoc || state.presentation)) return false;
+    state.pageSelectMode = !!on;
+    state.selectedPages.clear();
+    if (on) {
+      const cur = clamp(state.currentPage || 1, 1, Math.max(1, state.numPages));
+      state.selectedPages.add(cur);
+      thumbAnchor = cur;
+    } else {
+      thumbAnchor = null;
+    }
+    syncThumbSelectionUI();
+    return true;
+  }
+
+  function handleThumbClick(num, e) {
+    const mod = !!(e && (e.metaKey || e.ctrlKey || e.shiftKey));
+    if (!state.pageSelectMode && !mod) {
+      scrollToPageNumber(num);
+      return;
+    }
+    if (!state.pageSelectMode) {
+      state.pageSelectMode = true;
+      state.selectedPages.clear();
+      thumbAnchor = state.currentPage || num;
+    }
+    if (e && e.shiftKey && thumbAnchor) {
+      const a = Math.min(thumbAnchor, num);
+      const b = Math.max(thumbAnchor, num);
+      for (let n = a; n <= b; n++) if (getPage(n)) state.selectedPages.add(n);
+    } else {
+      if (state.selectedPages.has(num)) state.selectedPages.delete(num);
+      else state.selectedPages.add(num);
+      thumbAnchor = num;
+    }
+    syncThumbSelectionUI();
+  }
+
+  // Maps a point from the old page viewport space into the viewport space the
+  // same page will have once its /Rotate is changed by `delta` degrees.
+  function transformStrokesForRotation(strokes, page, delta) {
+    const clone = strokes && strokes.length ? JSON.parse(JSON.stringify(strokes)) : [];
+    if (!delta || !clone.length || !page || !page.pageProxy) return clone;
+    const oldRot = (((Number(page.pageProxy.rotate) || 0) % 360) + 360) % 360;
+    const newRot = (((oldRot + delta) % 360) + 360) % 360;
+    let newVp = null;
+    try {
+      newVp = page.pageProxy.getViewport({ scale: 1, rotation: newRot });
+    } catch (_) {
+      return clone;
+    }
+    const a = page.viewportTransform;
+    const b = newVp.transform;
+    const det = a[0] * a[3] - a[1] * a[2];
+    if (!det) return clone;
+    const mapPt = (p) => {
+      if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') return p;
+      const u = p.x - a[4];
+      const v = p.y - a[5];
+      const px = (a[3] * u - a[2] * v) / det;
+      const py = (-a[1] * u + a[0] * v) / det;
+      return {
+        ...p,
+        x: round2(b[0] * px + b[2] * py + b[4]),
+        y: round2(b[1] * px + b[3] * py + b[5]),
+      };
+    };
+    for (const s of clone) {
+      if (Array.isArray(s.points)) s.points = s.points.map(mapPt);
+      if (Array.isArray(s.linePaths)) {
+        for (const path of s.linePaths) {
+          if (path && Array.isArray(path.points)) path.points = path.points.map(mapPt);
+        }
+      }
+      if (Array.isArray(s.fillPaths)) {
+        s.fillPaths = s.fillPaths.map((poly) => (Array.isArray(poly) ? poly.map(mapPt) : poly));
+      }
+    }
+    return clone;
+  }
+
+  async function applyPagePlan(plan, opts = {}) {
+    if (!state.pdfDoc || state.loading || state.exporting || pageOpBusy || state.presentation) return false;
+    if (!Array.isArray(plan) || !plan.length) return false;
+    if (live) finishLive(false);
+    pageOpBusy = true;
+    closeLibMenus();
+    closePagesMenu();
+    closeFind();
+    let loadingShown = false;
+    try {
+      const flushed = await flushAutosave();
+      if (!flushed) throw new Error('Could not save pending changes first.');
+      if (!state.pdfDoc) return false;
+      state.loading = true;
+      loadingShown = true;
+      refreshChrome();
+      showLoading(true, opts.label || 'Updating pages…');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const itemBefore = state.item ? { ...state.item } : null;
+      const oldPages = state.pages.slice();
+      const src = await loadOriginalForExport();
+      const out = await PDFLib.PDFDocument.create();
+      const annotations = { version: 1, strokes: {} };
+      let paperDoc = null;
+      for (const entry of plan) {
+        if (!entry) continue;
+        if (entry.type === 'src') {
+          const oldIndex = Number(entry.oldIndex);
+          if (!(oldIndex >= 0 && oldIndex < oldPages.length)) continue;
+          const [copied] = await out.copyPages(src, [oldIndex]);
+          const delta = Number(entry.rotateDelta) || 0;
+          if (delta) {
+            let cur = 0;
+            try {
+              cur = (copied.getRotation && copied.getRotation().angle) || 0;
+            } catch (_) {}
+            copied.setRotation(PDFLib.degrees((((cur + delta) % 360) + 360) % 360));
+          }
+          out.addPage(copied);
+          const oldPage = oldPages[oldIndex];
+          const strokes = transformStrokesForRotation(oldPage ? oldPage.strokes : [], oldPage, delta);
+          if (strokes.length) annotations.strokes[out.getPageCount()] = strokes;
+        } else if (entry.type === 'blank') {
+          const refIndex = clamp(Number(entry.sizeFrom) || 0, 0, Math.max(0, src.getPageCount() - 1));
+          const ref = src.getPage(refIndex);
+          const size = ref.getSize();
+          const blank = out.addPage([size.width, size.height]);
+          try {
+            blank.setRotation(ref.getRotation());
+          } catch (_) {}
+        } else if (entry.type === 'paper') {
+          if (!paperDoc) {
+            const paperBytes = await Geometry.buildNotebookPdf(PDFLib, {
+              paper: (itemBefore && itemBefore.paper) || 'lined',
+              paperOption: (itemBefore && itemBefore.paperOption) || undefined,
+              pages: 1,
+            });
+            paperDoc = await PDFLib.PDFDocument.load(paperBytes);
+          }
+          const [copied] = await out.copyPages(paperDoc, [0]);
+          out.addPage(copied);
+        }
+      }
+      const newCount = out.getPageCount();
+      if (newCount < 1) throw new Error('A document needs at least one page.');
+      const newBytes = await out.save({ useObjectStreams: true });
+      let nextItem = itemBefore;
+      if (itemBefore) {
+        if (!window.api || typeof window.api.libraryUpdate !== 'function') {
+          throw new Error('Library storage is unavailable.');
+        }
+        const res = await window.api.libraryUpdate({
+          id: itemBefore.id,
+          data: newBytes,
+          pageCount: newCount,
+          title: itemBefore.title,
+          annotations,
+        });
+        if (!res || res.error) throw new Error((res && res.error) || 'Could not save the updated pages.');
+        nextItem = { ...itemBefore, ...(res.item || {}), pageCount: newCount };
+      }
+      state.loading = false;
+      loadingShown = false;
+      showLoading(false);
+      const meta = {
+        name: nextItem ? nextItem.fileName || `${nextItem.title}.pdf` : state.fileName || 'document.pdf',
+        path: '',
+        item: nextItem,
+        annotations,
+        skipLibrary: !nextItem,
+      };
+      const loaded = await loadPdfBytes(newBytes, meta);
+      if (!loaded) return false;
+      const target = clamp(Math.round(Number(opts.targetPage) || 1), 1, newCount);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      scrollToPageNumber(target);
+      return true;
+    } catch (err) {
+      console.error('Page action failed', err);
+      toast(`Could not update pages: ${err && err.message ? err.message : err}`, 'error', 5500);
+      return false;
+    } finally {
+      pageOpBusy = false;
+      if (loadingShown || state.loading) {
+        state.loading = false;
+        showLoading(false);
+      }
+      refreshChrome();
+      syncThumbSelectionUI();
+    }
+  }
+
+  async function movePageToPosition(fromNum, insertBeforeIndex) {
+    const n = state.numPages;
+    if (!state.pdfDoc || state.presentation || state.loading || state.exporting || pageOpBusy) return false;
+    const from = Math.round(Number(fromNum)) - 1;
+    if (!(from >= 0 && from < n)) return false;
+    let target = clamp(Math.round(Number(insertBeforeIndex)) || 0, 0, n);
+    if (from < target) target -= 1;
+    target = clamp(target, 0, n - 1);
+    if (target === from) return false;
+    const order = [];
+    for (let i = 0; i < n; i++) order.push(i);
+    order.splice(from, 1);
+    order.splice(target, 0, from);
+    const newIndex = order.indexOf(from);
+    const plan = order.map((oldIndex) => ({ type: 'src', oldIndex, rotateDelta: 0 }));
+    return await applyPagePlan(plan, { targetPage: newIndex + 1, label: 'Reordering pages…' });
+  }
+
+  // Builds a standalone PDF containing only `nums` (1-based), with the ink on
+  // those pages flattened in. Returns { bytes, selected }.
+  async function buildExtractedBytes(nums) {
+    const selected = Array.from(new Set(nums))
+      .filter((n) => getPage(n))
+      .sort((a, b) => a - b);
+    if (!selected.length) throw new Error('No pages selected.');
+    const flat = await buildExportBytes();
+    const flatDoc = await PDFLib.PDFDocument.load(flat);
+    const out = await PDFLib.PDFDocument.create();
+    const copied = await out.copyPages(
+      flatDoc,
+      selected.map((n) => n - 1)
+    );
+    for (const p of copied) out.addPage(p);
+    const bytes = await out.save({ useObjectStreams: true });
+    return { bytes, selected };
+  }
+
+  async function extractPagesToPdf(nums) {
+    if (!state.pdfDoc || state.loading || state.exporting || pageOpBusy || state.presentation) return false;
+    if (!Array.from(new Set(nums)).some((n) => getPage(n))) return false;
+    closePagesMenu();
+    state.exporting = true;
+    refreshChrome();
+    showLoading(true, 'Extracting pages…');
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const { bytes, selected } = await buildExtractedBytes(nums);
+      const base = (state.fileName || 'document').replace(/\.pdf$/i, '');
+      const directory = state.filePath ? state.filePath.replace(/[\\/][^\\/]*$/, '') : '';
+      const defaultName =
+        selected.length === 1 ? `${base} - page ${selected[0]}.pdf` : `${base} - ${selected.length} pages.pdf`;
+      const result = await window.api.savePdf({ defaultName, data: bytes, directory });
+      if (result && result.error) throw new Error(result.error);
+      if (result && !result.canceled) {
+        const savedName = String(result.path || '').split(/[\\/]/).pop() || 'PDF';
+        setPageSelectMode(false);
+        toast(`Extracted ${selected.length} page${selected.length === 1 ? '' : 's'} to “${savedName}”`, 'success', 3600);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      console.error('Extract pages failed', err);
+      toast(`Could not extract pages: ${err && err.message ? err.message : err}`, 'error', 5500);
+      return false;
+    } finally {
+      state.exporting = false;
+      showLoading(false);
+      refreshChrome();
+    }
+  }
+
+  async function handlePageAction(action) {
+    if (!state.pdfDoc || state.loading || state.exporting || pageOpBusy || state.presentation) return false;
+    const cur = clamp(state.currentPage || 1, 1, state.numPages);
+    const selectedSorted = Array.from(state.selectedPages)
+      .filter((n) => getPage(n))
+      .sort((a, b) => a - b);
+    const useSel = state.pageSelectMode && selectedSorted.length > 0;
+    const targetNums = useSel ? selectedSorted : [cur];
+    switch (action) {
+      case 'insert-before':
+      case 'insert-after': {
+        closePagesMenu();
+        const before = action === 'insert-before';
+        const slot = before ? cur - 1 : cur;
+        const makeBlank = () => (state.isNotebook ? { type: 'paper' } : { type: 'blank', sizeFrom: cur - 1 });
+        const plan = [];
+        for (let i = 0; i < state.pages.length; i++) {
+          if (i === slot) plan.push(makeBlank());
+          plan.push({ type: 'src', oldIndex: i, rotateDelta: 0 });
+        }
+        if (slot >= state.pages.length) plan.push(makeBlank());
+        const ok = await applyPagePlan(plan, { targetPage: slot + 1, label: 'Inserting blank page…' });
+        if (ok) toast('Inserted a blank page', 'success', 2400);
+        return ok;
+      }
+      case 'rotate-cw':
+      case 'rotate-ccw': {
+        closePagesMenu();
+        const delta = action === 'rotate-cw' ? 90 : -90;
+        const set = new Set(targetNums);
+        const plan = state.pages.map((_, i) => ({
+          type: 'src',
+          oldIndex: i,
+          rotateDelta: set.has(i + 1) ? delta : 0,
+        }));
+        const ok = await applyPagePlan(plan, { targetPage: cur, label: 'Rotating page…' });
+        if (ok) {
+          toast(
+            `Rotated ${targetNums.length} page${targetNums.length === 1 ? '' : 's'} 90° ${
+              delta > 0 ? 'clockwise' : 'counter-clockwise'
+            }`,
+            'success',
+            2600
+          );
+        }
+        return ok;
+      }
+      case 'delete': {
+        closePagesMenu();
+        if (targetNums.length >= state.numPages) {
+          toast('A document needs at least one page.', 'error', 3000);
+          return false;
+        }
+        const delSet = new Set(targetNums);
+        const kept = [];
+        for (let i = 1; i <= state.numPages; i++) if (!delSet.has(i)) kept.push(i);
+        let targetOld = cur;
+        if (delSet.has(cur)) targetOld = kept.find((n) => n > cur) || kept[kept.length - 1] || kept[0];
+        const targetIndex = Math.max(0, kept.indexOf(targetOld));
+        const plan = kept.map((n) => ({ type: 'src', oldIndex: n - 1, rotateDelta: 0 }));
+        const ok = await applyPagePlan(plan, {
+          targetPage: targetIndex + 1,
+          label: targetNums.length === 1 ? 'Deleting page…' : `Deleting ${targetNums.length} pages…`,
+        });
+        if (ok) toast(`Deleted ${targetNums.length} page${targetNums.length === 1 ? '' : 's'}`, 'success', 2400);
+        return ok;
+      }
+      case 'select-pages': {
+        closePagesMenu();
+        setPageSelectMode(!state.pageSelectMode);
+        return true;
+      }
+      case 'extract': {
+        return await extractPagesToPdf(targetNums);
+      }
+      default:
+        return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // Opening / closing documents
   // ---------------------------------------------------------------------
 
@@ -4348,6 +5326,15 @@
     resetViewModesForCleanup();
     if (state.notebookModalOpen) closeNotebookModal();
     state.settingsOpen = false;
+    closePagesMenu();
+    closeFind(true);
+    pageTextModels.clear();
+    state.selectedPages.clear();
+    state.pageSelectMode = false;
+    dragPageNum = null;
+    thumbDropPos = null;
+    thumbAnchor = null;
+    if (thumbList) thumbList.classList.remove('is-select-mode');
     clearTimeout(autosaveTimer);
     autosaveTimer = 0;
     state.pages = [];
@@ -4731,9 +5718,44 @@
     return FOLDER_COLORS[libraryFolders.length % FOLDER_COLORS.length];
   }
 
-  function uniqueFolderName(base) {
+  function folderById(id) {
+    return libraryFolders.find((f) => f.id === id) || null;
+  }
+
+  // Chain of folders from the top-level ancestor down to `id`.
+  function folderPath(id) {
+    const chain = [];
+    const seen = new Set();
+    let cur = folderById(id);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parentId ? folderById(cur.parentId) : null;
+    }
+    return chain;
+  }
+
+  function folderSubtreeIds(id) {
+    const out = new Set([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of libraryFolders) {
+        if (f.parentId && out.has(f.parentId) && !out.has(f.id)) {
+          out.add(f.id);
+          grew = true;
+        }
+      }
+    }
+    return out;
+  }
+
+  function uniqueFolderName(base, parentId) {
     const clean = String(base || 'New folder').trim() || 'New folder';
-    const taken = new Set(libraryFolders.map((f) => String(f.name || '').toLowerCase()));
+    const parent = parentId || null;
+    const taken = new Set(
+      libraryFolders.filter((f) => (f.parentId || null) === parent).map((f) => String(f.name || '').toLowerCase())
+    );
     if (!taken.has(clean.toLowerCase())) return clean;
     for (let i = 2; i < 999; i++) {
       const candidate = `${clean} ${i}`;
@@ -4765,9 +5787,70 @@
     return null;
   }
 
+  function readDraggedFolderId(e) {
+    if (dragFolderId) return dragFolderId;
+    try {
+      const t = e.dataTransfer && e.dataTransfer.getData('text/plain');
+      if (t && t.indexOf('axiom-folder:') === 0) return t.slice('axiom-folder:'.length);
+    } catch (_) {}
+    return null;
+  }
+
+  function readAnyDragged(e) {
+    const folderId = readDraggedFolderId(e);
+    if (folderId) return { kind: 'folder', id: folderId };
+    const itemId = readDraggedId(e);
+    if (itemId) return { kind: 'item', id: itemId };
+    return null;
+  }
+
+  function clearDropMarkers() {
+    for (const el of $$('.is-drop-target, .is-drop-onto')) el.classList.remove('is-drop-target', 'is-drop-onto');
+  }
+
+  // Moves `folderId` under `parentId` (null = top level), refusing to drop a
+  // folder inside itself or one of its own descendants.
+  async function moveFolderToFolder(folderId, parentId) {
+    if (!folderId) return false;
+    const target = parentId || null;
+    const folder = folderById(folderId);
+    if (!folder) return false;
+    if ((folder.parentId || null) === target) return true;
+    if (target && folderSubtreeIds(folderId).has(target)) {
+      toast('A folder cannot be moved inside its own subfolder.', 'error', 3200);
+      return false;
+    }
+    try {
+      const res = await window.api.libraryFolderUpdate({ id: folderId, parentId: target });
+      if (res && res.error) throw new Error(res.error);
+      await refreshLibrary();
+      return true;
+    } catch (err) {
+      toast(`Could not move folder: ${err && err.message ? err.message : err}`, 'error', 4500);
+      return false;
+    }
+  }
+
+  // Handles dropping either a document or a folder onto a folder / crumb.
+  async function handleDropOnFolder(e, targetFolderId) {
+    const dragged = readAnyDragged(e);
+    if (!dragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragItemId = null;
+    dragFolderId = null;
+    clearDropMarkers();
+    if (dragged.kind === 'folder') {
+      if (dragged.id === targetFolderId) return;
+      await moveFolderToFolder(dragged.id, targetFolderId);
+    } else {
+      await moveItemToFolder(dragged.id, targetFolderId);
+    }
+  }
+
   function openRenameDialog(opts) {
     if (!renameOverlay || !renameInput) return;
-    renameState = { kind: opts.kind, id: opts.id || null };
+    renameState = { kind: opts.kind, id: opts.id || null, parentId: opts.parentId || null };
     renameTitle.textContent = opts.title || 'Rename';
     renameInput.value = opts.value || '';
     renameOverlay.hidden = false;
@@ -4800,7 +5883,11 @@
       } else if (st.kind === 'folder') {
         await updateFolder(st.id, { name });
       } else if (st.kind === 'new-folder') {
-        const res = await window.api.libraryFolderCreate({ name, color: defaultFolderColor() });
+        const res = await window.api.libraryFolderCreate({
+          name,
+          color: defaultFolderColor(),
+          parentId: st.parentId || null,
+        });
         if (res && res.error) throw new Error(res.error);
         await refreshLibrary();
       }
@@ -4823,16 +5910,20 @@
 
   async function deleteFolder(folder) {
     const title = folder.name || 'this folder';
+    const subtree = folderSubtreeIds(folder.id);
+    const hasNested = subtree.size > 1;
     const ok = await confirmDialog({
       title: `Delete folder “${title}”?`,
-      message: 'The documents inside are kept — they move back to your library.',
+      message: hasNested
+        ? 'Its subfolders are removed too, and every document inside is kept — they move back to your library.'
+        : 'The documents inside are kept — they move back to your library.',
       confirmLabel: 'Delete folder',
     });
     if (!ok) return;
     try {
       const res = await window.api.libraryFolderDelete(folder.id);
       if (res && res.error) throw new Error(res.error);
-      if (homeFolder === folder.id) homeFolder = null;
+      if (homeFolder && subtree.has(homeFolder)) homeFolder = null;
       await refreshLibrary();
       toast(`Deleted folder “${title}”`, 'info', 2400);
     } catch (err) {
@@ -4857,17 +5948,18 @@
     }
   }
 
-  // Dropping one library card onto another at the top level gathers both into
-  // a brand-new folder (named "Folder", "Folder 2", … ready to rename).
+  // Dropping one library card onto another in the current folder gathers both
+  // into a brand-new folder (named "Folder", "Folder 2", … ready to rename).
   async function createFolderFromDrop(itemAId, itemBId) {
     if (!itemAId || !itemBId || itemAId === itemBId) return;
     const a = state.library.find((it) => it.id === itemAId);
     const b = state.library.find((it) => it.id === itemBId);
     if (!a || !b) return;
-    if (a.folderId || b.folderId) return;
+    const parentId = homeFolder || null;
+    if ((a.folderId || null) !== parentId || (b.folderId || null) !== parentId) return;
     try {
-      const name = uniqueFolderName('Folder');
-      const res = await window.api.libraryFolderCreate({ name, color: defaultFolderColor() });
+      const name = uniqueFolderName('Folder', parentId);
+      const res = await window.api.libraryFolderCreate({ name, color: defaultFolderColor(), parentId });
       if (res && res.error) throw new Error(res.error);
       const folder = res && res.folder;
       if (!folder) throw new Error('Could not create folder');
@@ -4895,6 +5987,41 @@
       openRenameDialog({ kind: 'folder', id: folder.id, title: 'Rename folder', value: folder.name });
     });
     contextMenu.appendChild(renameBtn);
+
+    const newInsideBtn = document.createElement('button');
+    newInsideBtn.type = 'button';
+    newInsideBtn.className = 'ctx-item';
+    newInsideBtn.setAttribute('role', 'menuitem');
+    newInsideBtn.textContent = 'New folder inside';
+    newInsideBtn.addEventListener('click', async () => {
+      hideContextMenu();
+      try {
+        const res = await window.api.libraryFolderCreate({
+          name: uniqueFolderName('New folder', folder.id),
+          color: defaultFolderColor(),
+          parentId: folder.id,
+        });
+        if (res && res.error) throw new Error(res.error);
+        await refreshLibrary();
+      } catch (err) {
+        toast(`Could not create folder: ${err && err.message ? err.message : err}`, 'error', 5000);
+      }
+    });
+    contextMenu.appendChild(newInsideBtn);
+
+    if (folder.parentId) {
+      const moveOutBtn = document.createElement('button');
+      moveOutBtn.type = 'button';
+      moveOutBtn.className = 'ctx-item';
+      moveOutBtn.setAttribute('role', 'menuitem');
+      moveOutBtn.textContent = 'Move up one level';
+      moveOutBtn.addEventListener('click', async () => {
+        hideContextMenu();
+        const parent = folderById(folder.parentId);
+        await moveFolderToFolder(folder.id, parent ? parent.parentId || null : null);
+      });
+      contextMenu.appendChild(moveOutBtn);
+    }
 
     const label = document.createElement('div');
     label.className = 'ctx-label';
@@ -4963,11 +6090,14 @@
   function renderHomeFolders(items) {
     if (!folderRow) return;
     folderRow.innerHTML = '';
-    const show = !homeFolder && libraryFolders.length > 0;
+    const parentId = homeFolder || null;
+    const childFolders = libraryFolders.filter((f) => (f.parentId || null) === parentId);
+    const show = childFolders.length > 0;
     folderRow.hidden = !show;
     if (!show) return;
-    for (const folder of libraryFolders) {
+    for (const folder of childFolders) {
       const count = items.filter((it) => it.folderId === folder.id).length;
+      const subCount = libraryFolders.filter((f) => f.parentId === folder.id).length;
       const card = document.createElement('div');
       card.className = 'folder-card';
       card.dataset.folderId = folder.id;
@@ -4987,7 +6117,9 @@
       nameEl.title = folder.name;
       const countEl = document.createElement('span');
       countEl.className = 'folder-count';
-      countEl.textContent = `${count} item${count === 1 ? '' : 's'}`;
+      countEl.textContent =
+        `${count} item${count === 1 ? '' : 's'}` +
+        (subCount ? ` · ${subCount} folder${subCount === 1 ? '' : 's'}` : '');
       meta.append(nameEl, countEl);
       card.append(icon, meta);
 
@@ -5008,26 +6140,48 @@
         e.stopPropagation();
         showFolderContextMenu(folder, e.clientX, e.clientY);
       });
+
+      // Folders can be dragged onto other folders / breadcrumbs to nest them.
+      card.draggable = true;
+      card.addEventListener('dragstart', (e) => {
+        if (e.target && e.target.closest && e.target.closest('#context-menu')) {
+          e.preventDefault();
+          return;
+        }
+        dragFolderId = folder.id;
+        dragItemId = null;
+        card.classList.add('is-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try {
+            e.dataTransfer.setData('text/plain', `axiom-folder:${folder.id}`);
+          } catch (_) {}
+        }
+        closeLibMenus();
+      });
+      card.addEventListener('dragend', () => {
+        dragFolderId = null;
+        card.classList.remove('is-dragging');
+        clearDropMarkers();
+      });
       card.addEventListener('dragenter', (e) => {
-        if (!readDraggedId(e)) return;
+        const d = readAnyDragged(e);
+        if (!d || (d.kind === 'folder' && d.id === folder.id)) return;
         e.preventDefault();
         card.classList.add('is-drop-onto');
       });
       card.addEventListener('dragover', (e) => {
-        if (!readDraggedId(e)) return;
+        const d = readAnyDragged(e);
+        if (!d || (d.kind === 'folder' && d.id === folder.id)) return;
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
         card.classList.add('is-drop-onto');
       });
-      card.addEventListener('dragleave', () => card.classList.remove('is-drop-onto'));
-      card.addEventListener('drop', async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
+      card.addEventListener('dragleave', (e) => {
+        if (e.relatedTarget && card.contains(e.relatedTarget)) return;
         card.classList.remove('is-drop-onto');
-        const id = readDraggedId(e);
-        dragItemId = null;
-        if (id) await moveItemToFolder(id, folder.id);
       });
+      card.addEventListener('drop', (e) => handleDropOnFolder(e, folder.id));
       folderRow.appendChild(card);
     }
   }
@@ -5037,55 +6191,70 @@
     folderCrumb.innerHTML = '';
     folderCrumb.hidden = !inFolder;
     if (!inFolder) return;
-    const root = document.createElement('button');
-    root.type = 'button';
-    root.className = 'crumb-link';
-    root.textContent = 'Library';
-    root.title = 'Back to the library — drop a card here to move it out of the folder';
-    root.addEventListener('click', () => {
-      homeFolder = null;
-      closeLibMenus();
-      renderLibrary();
-    });
-    root.addEventListener('dragover', (e) => {
-      if (!readDraggedId(e)) return;
-      e.preventDefault();
-      root.classList.add('is-drop-target');
-    });
-    root.addEventListener('dragleave', () => root.classList.remove('is-drop-target'));
-    root.addEventListener('drop', async (e) => {
-      const id = readDraggedId(e);
-      if (!id) return;
-      e.preventDefault();
-      e.stopPropagation();
-      root.classList.remove('is-drop-target');
-      dragItemId = null;
-      await moveItemToFolder(id, null);
-    });
-    const sep = document.createElement('span');
-    sep.className = 'crumb-sep';
-    sep.textContent = '/';
-    const current = document.createElement('span');
-    current.className = 'crumb-current';
-    current.style.setProperty('--folder-color', normalizeHex(inFolder.color || FOLDER_COLORS[0]));
-    const dot = document.createElement('span');
-    dot.className = 'crumb-dot';
-    const label = document.createElement('span');
-    label.className = 'crumb-name';
-    label.textContent = inFolder.name;
-    current.append(dot, label);
-    current.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      showFolderContextMenu(inFolder, e.clientX, e.clientY);
-    });
-    folderCrumb.append(root, sep, current);
+
+    const makeCrumb = (label, targetId, color, isCurrent) => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = isCurrent ? 'crumb-current crumb-link-current' : 'crumb-link';
+      if (isCurrent) {
+        el.style.setProperty('--folder-color', normalizeHex(color || FOLDER_COLORS[0]));
+        const dot = document.createElement('span');
+        dot.className = 'crumb-dot';
+        const name = document.createElement('span');
+        name.className = 'crumb-name';
+        name.textContent = label;
+        el.append(dot, name);
+      } else {
+        el.textContent = label;
+        el.title =
+          targetId == null
+            ? 'Back to the library — drop here to move out of the folder'
+            : `Open ${label} — drop here to move into it`;
+      }
+      if (!isCurrent) {
+        el.addEventListener('click', () => {
+          homeFolder = targetId;
+          closeLibMenus();
+          renderLibrary();
+        });
+      }
+      el.addEventListener('dragover', (e) => {
+        if (!readAnyDragged(e)) return;
+        e.preventDefault();
+        el.classList.add('is-drop-target');
+      });
+      el.addEventListener('dragleave', () => el.classList.remove('is-drop-target'));
+      el.addEventListener('drop', (e) => handleDropOnFolder(e, targetId));
+      return el;
+    };
+
+    const chain = folderPath(inFolder.id);
+    folderCrumb.appendChild(makeCrumb('Library', null, null, false));
+    for (let i = 0; i < chain.length; i++) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '/';
+      folderCrumb.appendChild(sep);
+      const f = chain[i];
+      const current = i === chain.length - 1;
+      const el = makeCrumb(f.name, f.id, f.color, current);
+      if (current) {
+        el.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          showFolderContextMenu(f, e.clientX, e.clientY);
+        });
+      }
+      folderCrumb.appendChild(el);
+    }
   }
 
   function renderLibrary() {
     const items = state.library;
     if (homeFolder && !libraryFolders.some((f) => f.id === homeFolder)) homeFolder = null;
     const inFolder = homeFolder ? libraryFolders.find((f) => f.id === homeFolder) || null : null;
-    const visibleItems = sortHomeItems(items.filter((it) => (inFolder ? it.folderId === inFolder.id : !it.folderId)));
+    const parentId = inFolder ? inFolder.id : null;
+    const childFolders = libraryFolders.filter((f) => (f.parentId || null) === parentId);
+    const visibleItems = sortHomeItems(items.filter((it) => (it.folderId || null) === parentId));
     const showEmpty = items.length === 0 && libraryFolders.length === 0;
     libraryEmpty.hidden = !showEmpty;
     libraryGrid.hidden = visibleItems.length === 0 && !inFolder;
@@ -5097,11 +6266,13 @@
     renderFolderCrumb(inFolder);
     libraryGrid.innerHTML = '';
     if (inFolder && visibleItems.length === 0) {
-      const hint = document.createElement('p');
-      hint.className = 'folder-empty';
-      hint.textContent =
-        'This folder is empty. Drag a document onto it from the library, or drop a document on “Library” above to move it out of a folder.';
-      libraryGrid.appendChild(hint);
+      if (childFolders.length === 0) {
+        const hint = document.createElement('p');
+        hint.className = 'folder-empty';
+        hint.textContent =
+          'This folder is empty. Drag a document or folder into it, or drop something on a breadcrumb above to move it out.';
+        libraryGrid.appendChild(hint);
+      }
       return;
     }
 
@@ -5234,6 +6405,7 @@
           return;
         }
         dragItemId = item.id;
+        dragFolderId = null;
         card.classList.add('is-dragging');
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = 'move';
@@ -5245,8 +6417,9 @@
       });
       card.addEventListener('dragend', () => {
         dragItemId = null;
+        dragFolderId = null;
         card.classList.remove('is-dragging');
-        for (const el of $$('.is-drop-target, .is-drop-onto')) el.classList.remove('is-drop-target', 'is-drop-onto');
+        clearDropMarkers();
       });
       if (!inFolder) {
         card.addEventListener('dragenter', (e) => {
@@ -5539,18 +6712,188 @@
     }
   }
 
+  // Creates the folder hierarchy for a scanned Finder folder tree and adds
+  // every PDF inside it (with thumbnail + page count) through the normal
+  // library IPC, so duplicate source files reuse their existing library copy.
+  async function importFolderRoot(rootNode, parentId) {
+    const stats = { folders: 0, added: 0, existing: 0, skipped: 0, name: rootNode.name || 'Imported folder' };
+    let colorIndex = libraryFolders.length;
+    const createNode = async (node, parent) => {
+      const desired = String(node.name || 'Folder').trim() || 'Folder';
+      // Re-importing the same folder merges into the existing folder of the
+      // same name under the same parent instead of duplicating the tree.
+      let folder = libraryFolders.find(
+        (f) => (f.parentId || null) === (parent || null) && String(f.name || '').toLowerCase() === desired.toLowerCase()
+      );
+      if (!folder) {
+        const name = uniqueFolderName(desired, parent);
+        const res = await window.api.libraryFolderCreate({
+          name,
+          color: FOLDER_COLORS[colorIndex++ % FOLDER_COLORS.length],
+          parentId: parent,
+        });
+        if (!res || res.error || !res.folder) throw new Error((res && res.error) || 'Could not create folder.');
+        folder = res.folder;
+        // Keep the local folder list current so sibling uniqueness and nested
+        // parent links resolve while the rest of the tree is created.
+        libraryFolders.push(folder);
+        stats.folders++;
+      }
+      for (const file of node.files || []) {
+        try {
+          const bytes = toUint8Array(file.data);
+          const info = await analyzePdfBytes(bytes);
+          const fileName = file.name || 'document.pdf';
+          const title = fileName.replace(/\.pdf$/i, '') || fileName;
+          const add = await window.api.libraryAdd({
+            kind: 'pdf',
+            title,
+            fileName,
+            sourcePath: file.path || null,
+            pageCount: info.pageCount,
+            data: bytes,
+            thumb: info.thumb,
+            folderId: folder.id,
+          });
+          if (add && add.item) {
+            if (add.reused) stats.existing++;
+            else stats.added++;
+          } else {
+            stats.skipped++;
+          }
+        } catch (err) {
+          console.warn('Could not import dropped PDF', file && file.name, err);
+          stats.skipped++;
+        }
+      }
+      for (const sub of node.folders || []) await createNode(sub, folder.id);
+    };
+    await createNode(rootNode, parentId || null);
+    return stats;
+  }
+
+  // Imports a folder from disk path (used by Finder drops and tests).
+  async function importFolderPath(folderPath, parentId) {
+    if (!folderPath || !window.api || typeof window.api.scanFolder !== 'function') {
+      return { error: 'Folder import is unavailable.' };
+    }
+    const scanned = await window.api.scanFolder(folderPath);
+    if (!scanned || scanned.error || !scanned.root) {
+      return { error: (scanned && scanned.error) || 'Could not read folder.' };
+    }
+    // Refresh first so names/colours start from current library metadata.
+    await refreshLibrary();
+    const stats = await importFolderRoot(scanned.root, parentId || null);
+    await refreshLibrary();
+    return stats;
+  }
+
+  async function importDroppedPdf(file, parentId) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const info = await analyzePdfBytes(bytes);
+    const fileName = file.name || 'document.pdf';
+    const title = fileName.replace(/\.pdf$/i, '') || fileName;
+    let sourcePath = '';
+    try {
+      if (window.api && typeof window.api.getPathForFile === 'function') {
+        sourcePath = window.api.getPathForFile(file) || '';
+      }
+    } catch (_) {}
+    const res = await window.api.libraryAdd({
+      kind: 'pdf',
+      title,
+      fileName,
+      sourcePath: sourcePath || null,
+      pageCount: info.pageCount,
+      data: bytes,
+      thumb: info.thumb,
+      folderId: parentId || null,
+    });
+    return res && res.item ? { added: res.reused ? 0 : 1, existing: res.reused ? 1 : 0 } : { skipped: 1 };
+  }
+
   async function handleDrop(e) {
     e.preventDefault();
     dropDepth = 0;
     dropOverlay.hidden = true;
     const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
     if (!files.length) return;
-    const file = files.find((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
+    if (state.loading || state.exporting) return;
+
+    const isPdfFile = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+    const pdfFiles = files.filter(isPdfFile);
+    const otherFiles = files.filter((f) => !isPdfFile(f));
+    // Anything dropped that is not a PDF is treated as a folder (files from
+    // Finder come through with an empty MIME type; scanFolder verifies it).
+    const parentId = !state.pdfDoc && homeFolder ? homeFolder : null;
+
+    if (otherFiles.length) {
+      let foldersDone = 0;
+      let added = 0;
+      let existing = 0;
+      let skipped = 0;
+      let failedScan = 0;
+      for (const item of otherFiles) {
+        let p = '';
+        try {
+          if (window.api && typeof window.api.getPathForFile === 'function') {
+            p = window.api.getPathForFile(item) || '';
+          }
+        } catch (_) {}
+        if (!p) {
+          failedScan++;
+          continue;
+        }
+        try {
+          const stats = await importFolderPath(p, parentId);
+          if (stats.error) {
+            failedScan++;
+            continue;
+          }
+          foldersDone++;
+          added += stats.added || 0;
+          existing += stats.existing || 0;
+          skipped += stats.skipped || 0;
+        } catch (err) {
+          console.error('Folder import failed', err);
+          failedScan++;
+        }
+      }
+      // Any PDFs dropped alongside folders go into the same destination.
+      let pdfAdded = 0;
+      let pdfExisting = 0;
+      for (const file of pdfFiles) {
+        try {
+          const r = await importDroppedPdf(file, parentId);
+          pdfAdded += r.added || 0;
+          pdfExisting += r.existing || 0;
+        } catch (_) {
+          skipped++;
+        }
+      }
+      if (foldersDone) {
+        await refreshLibrary();
+        const bits = [`${added + pdfAdded} PDF${added + pdfAdded === 1 ? '' : 's'}`];
+        if (existing + pdfExisting) bits.push(`${existing + pdfExisting} already in library`);
+        toast(
+          `Imported ${foldersDone} folder${foldersDone === 1 ? '' : 's'} — ${bits.join(', ')}`,
+          'success',
+          3800
+        );
+        return;
+      }
+      if (pdfFiles.length === 0) {
+        toast('Please drop a PDF or a folder containing PDFs.', 'error', 3800);
+        return;
+      }
+      // Pure PDF drops still open the document as before (handled below).
+    }
+
+    const file = pdfFiles[0];
     if (!file) {
-      toast('Please drop a PDF file.', 'error', 3500);
+      toast('Please drop a PDF file or a folder.', 'error', 3500);
       return;
     }
-    if (state.loading || state.exporting) return;
     if (!(await confirmDiscardDirty())) return;
 
     let filePath = '';
@@ -5580,6 +6923,15 @@
         break;
       case 'export':
         exportAnnotatedPdf();
+        break;
+      case 'find':
+        openFind();
+        break;
+      case 'find-next':
+        findStep(1);
+        break;
+      case 'find-prev':
+        findStep(-1);
         break;
       case 'undo':
         undo();
@@ -5657,6 +7009,39 @@
       // while typing a hex value.
       return;
     }
+    const findFocused = findOpen && findBar && !findBar.hidden && findBar.contains(document.activeElement);
+    if (findFocused) {
+      if (key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFind();
+        return;
+      }
+      if (key === 'Enter' && document.activeElement === findInput) {
+        e.preventDefault();
+        findStep(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key.toLowerCase() === 'g') {
+        e.preventDefault();
+        findStep(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) return;
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const lowerKey = String(key || '').toLowerCase();
+      if (lowerKey === 'f' && !e.shiftKey) {
+        e.preventDefault();
+        openFind();
+        return;
+      }
+      if (lowerKey === 'g') {
+        e.preventDefault();
+        findStep(e.shiftKey ? -1 : 1);
+        return;
+      }
+    }
     if (key === 'Escape' && ((contextMenu && !contextMenu.hidden) || $$('.lib-menu').some((m) => !m.hidden))) {
       e.preventDefault();
       closeLibMenus();
@@ -5687,6 +7072,10 @@
         setSettingsOpen(false);
       } else if (floatMenuTool) {
         closeFloatToolMenu();
+      } else if (pagesMenuOpen) {
+        closePagesMenu();
+      } else if (findOpen) {
+        closeFind();
       } else if (state.presentation) {
         exitPresentation();
       } else if (state.fullscreenView) {
@@ -5731,7 +7120,13 @@
     if (btnNewFolder) {
       btnNewFolder.addEventListener('click', () => {
         closeLibMenus();
-        openRenameDialog({ kind: 'new-folder', title: 'New folder', value: uniqueFolderName('New folder') });
+        const parentId = homeFolder || null;
+        openRenameDialog({
+          kind: 'new-folder',
+          parentId,
+          title: parentId ? 'New folder inside' : 'New folder',
+          value: uniqueFolderName('New folder', parentId),
+        });
       });
     }
     if (renameCancel) renameCancel.addEventListener('click', closeRenameDialog);
@@ -5750,7 +7145,10 @@
       },
       true
     );
-    window.addEventListener('resize', closeLibMenus);
+    window.addEventListener('resize', () => {
+      closeLibMenus();
+      if (pagesMenuOpen) closePagesMenu();
+    });
     window.addEventListener('blur', closeLibMenus);
 
     for (const btn of toolButtons) {
@@ -5849,9 +7247,117 @@
       const btn = e.target && e.target.closest ? e.target.closest('.thumb') : null;
       if (!btn || !thumbList.contains(btn)) return;
       const num = Number(btn.dataset.page);
-      if (num) scrollToPageNumber(num);
+      if (num) handleThumbClick(num, e);
     });
+    // Drag page thumbnails to reorder them (regular view).
+    thumbList.addEventListener('dragstart', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.thumb') : null;
+      if (!btn || state.presentation || state.loading || state.exporting || pageOpBusy) {
+        if (!btn) return;
+        e.preventDefault();
+        return;
+      }
+      const num = Number(btn.dataset.page) || 0;
+      if (!num) return;
+      closeLibMenus();
+      if (pagesMenuOpen) closePagesMenu();
+      dragPageNum = num;
+      thumbDropPos = null;
+      btn.classList.add('is-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try {
+          e.dataTransfer.setData('text/plain', `axiom-page:${num}`);
+        } catch (_) {}
+      }
+    });
+    thumbList.addEventListener('dragover', (e) => {
+      if (!dragPageNum) return;
+      const btn = e.target && e.target.closest ? e.target.closest('.thumb') : null;
+      if (!btn || !thumbList.contains(btn)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      const num = Number(btn.dataset.page) || 0;
+      for (const el of thumbList.querySelectorAll('.drop-before, .drop-after')) {
+        el.classList.remove('drop-before', 'drop-after');
+      }
+      if (!num || num === dragPageNum) {
+        thumbDropPos = null;
+        return;
+      }
+      const r = btn.getBoundingClientRect();
+      const before = e.clientY < r.top + r.height / 2;
+      btn.classList.add(before ? 'drop-before' : 'drop-after');
+      thumbDropPos = { num, before };
+    });
+    thumbList.addEventListener('dragleave', (e) => {
+      if (!dragPageNum) return;
+      if (e.relatedTarget && thumbList.contains(e.relatedTarget)) return;
+      for (const el of thumbList.querySelectorAll('.drop-before, .drop-after')) {
+        el.classList.remove('drop-before', 'drop-after');
+      }
+      thumbDropPos = null;
+    });
+    thumbList.addEventListener('drop', async (e) => {
+      if (!dragPageNum) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const from = dragPageNum;
+      const pos = thumbDropPos;
+      dragPageNum = null;
+      thumbDropPos = null;
+      for (const el of thumbList.querySelectorAll('.drop-before, .drop-after, .is-dragging')) {
+        el.classList.remove('drop-before', 'drop-after', 'is-dragging');
+      }
+      if (!from || !pos) return;
+      const insertIndex = pos.num - 1 + (pos.before ? 0 : 1);
+      await movePageToPosition(from, insertIndex);
+    });
+    const endThumbDrag = () => {
+      dragPageNum = null;
+      thumbDropPos = null;
+      if (!thumbList) return;
+      for (const el of thumbList.querySelectorAll('.drop-before, .drop-after, .is-dragging')) {
+        el.classList.remove('drop-before', 'drop-after', 'is-dragging');
+      }
+    };
+    thumbList.addEventListener('dragend', endThumbDrag);
     btnAddPage.addEventListener('click', addNotebookPage);
+
+    // Full-text search bar controls.
+    if (btnFind) btnFind.addEventListener('click', openFind);
+    if (findClose) findClose.addEventListener('click', () => closeFind());
+    if (findPrev) findPrev.addEventListener('click', () => findStep(-1));
+    if (findNext) findNext.addEventListener('click', () => findStep(1));
+    if (findInput) {
+      findInput.addEventListener('input', () => {
+        findNavigated = false;
+        scheduleFindSearch();
+      });
+    }
+
+    // Page actions menu + selection mode.
+    if (btnPages) btnPages.addEventListener('click', togglePagesMenu);
+    if (pagesMenu) {
+      pagesMenu.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-page-action]') : null;
+        if (!btn || btn.disabled) return;
+        handlePageAction(btn.dataset.pageAction);
+      });
+    }
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!pagesMenuOpen) return;
+        const t = e.target;
+        if (t && t.closest && (t.closest('#pages-menu') || t.closest('#btn-pages'))) return;
+        closePagesMenu();
+      },
+      true
+    );
+    window.addEventListener('blur', () => {
+      if (pagesMenuOpen) closePagesMenu();
+    });
 
     btnUndo.addEventListener('click', undo);
     btnRedo.addEventListener('click', redo);
@@ -6298,6 +7804,78 @@
         floatUndoDisabled: floatUndo ? floatUndo.disabled : null,
         floatRedoDisabled: floatRedo ? floatRedo.disabled : null,
       }),
+      // Full-text search hooks (used by smoke tests and automation).
+      openFind,
+      closeFind: () => closeFind(),
+      runFind: async (query) => {
+        if (!openFind()) return 0;
+        if (findInput) findInput.value = String(query || '');
+        findNavigated = false;
+        clearTimeout(findDebounceTimer);
+        findDebounceTimer = 0;
+        const matches = await runFindSearch();
+        return matches.length;
+      },
+      findNext: () => findStep(1),
+      findPrev: () => findStep(-1),
+      jumpToFindMatch,
+      getFindState: () => ({
+        open: findOpen,
+        query: findQueryText,
+        searching: findSearching,
+        index: findIndex,
+        total: findMatches.length,
+        countText: findCount ? findCount.textContent : '',
+        resultsHidden: findResults ? findResults.hidden : true,
+        resultsCount: findResults ? findResults.querySelectorAll('.find-result').length : 0,
+        highlights: pagesEl.querySelectorAll('.search-hit').length,
+        activeHighlights: pagesEl.querySelectorAll('.search-hit.is-active').length,
+        matches: findMatches.slice(0, 80).map((m) => ({ page: m.pageNum, match: m.match, rects: m.rects.length })),
+        active: findIndex >= 0 && findMatches[findIndex] ? { page: findMatches[findIndex].pageNum, rects: findMatches[findIndex].rects } : null,
+        inputFocused: document.activeElement === findInput,
+        perf: { ...perfStats },
+      }),
+      // Page management hooks.
+      openPagesMenu,
+      closePagesMenu,
+      togglePagesMenu,
+      isPagesMenuOpen: () => pagesMenuOpen,
+      setPageSelectMode,
+      pageAction: handlePageAction,
+      movePage: movePageToPosition,
+      extractPages: extractPagesToPdf,
+      extractBase64: async (nums) => bytesToBase64((await buildExtractedBytes(nums)).bytes),
+      getPageOpsState: () => ({
+        menuOpen: pagesMenuOpen,
+        selectMode: !!state.pageSelectMode,
+        selected: Array.from(state.selectedPages).sort((a, b) => a - b),
+        numPages: state.numPages,
+        currentPage: state.currentPage,
+        busy: !!pageOpBusy,
+        labels: {
+          select: pagesSelectLabel ? pagesSelectLabel.textContent : '',
+          delete: pagesDeleteLabel ? pagesDeleteLabel.textContent : '',
+          extract: pagesExtractLabel ? pagesExtractLabel.textContent : '',
+        },
+        thumbs: Array.from(thumbEls.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([num, rec]) => ({
+            num,
+            selected: rec.btn.classList.contains('is-selected'),
+            dragging: rec.btn.classList.contains('is-dragging'),
+            dropBefore: rec.btn.classList.contains('drop-before'),
+            dropAfter: rec.btn.classList.contains('drop-after'),
+          })),
+        menuRect: pagesMenu && !pagesMenu.hidden ? (() => {
+          const r = pagesMenu.getBoundingClientRect();
+          return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+        })() : null,
+        selectModeClass: thumbList.classList.contains('is-select-mode'),
+      }),
+      // Finder folder import hook.
+      importFolderPath: (folderPath, parentId) => importFolderPath(folderPath, parentId || null),
+      showToast: (message, type, durationMs) => toast(String(message || ''), type || 'info', durationMs || 3200),
+      getPerfStats: () => ({ ...perfStats, textModelCacheSize: pageTextModels.size }),
       getCanvasStats: () => ({
         pages: state.pages.length,
         rendered: state.pages.filter((p) => p.rendered).length,

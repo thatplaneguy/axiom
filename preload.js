@@ -35,4 +35,6 @@ contextBridge.exposeInMainWorld('api', {
   libraryFolderUpdate: (payload) => ipcRenderer.invoke('library:folder-update', payload),
   libraryFolderDelete: (id) => ipcRenderer.invoke('library:folder-delete', id),
   libraryItemMove: (payload) => ipcRenderer.invoke('library:item-move', payload),
+  // Reads a dropped macOS folder tree (nested folders + PDFs) for import.
+  scanFolder: (folderPath) => ipcRenderer.invoke('library:scan-folder', folderPath),
 });

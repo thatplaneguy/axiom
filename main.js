@@ -134,12 +134,55 @@ function readLibrary() {
   if (!libraryCache) libraryCache = { version: 1, items: [] };
   // Normalise older libraries in place: folders + per-item folder/creation data.
   if (!Array.isArray(libraryCache.folders)) libraryCache.folders = [];
+  // Folders form a tree through parentId (older libraries only had a flat
+  // root level). Drop dangling parent links and break any accidental cycles so
+  // the renderer can always walk to the root.
+  const folderIds = new Set(libraryCache.folders.map((f) => f && f.id).filter(Boolean));
+  for (const folder of libraryCache.folders) {
+    if (!folder || typeof folder !== 'object') continue;
+    if (!folder.id) folder.id = newFolderId();
+    folder.parentId = folder.parentId && folder.parentId !== folder.id && folderIds.has(folder.parentId) ? folder.parentId : null;
+  }
+  for (const folder of libraryCache.folders) {
+    if (!folder.parentId) continue;
+    const seen = new Set([folder.id]);
+    let cur = folder.parentId;
+    let cycle = false;
+    while (cur) {
+      if (seen.has(cur)) {
+        cycle = true;
+        break;
+      }
+      seen.add(cur);
+      const parent = libraryCache.folders.find((f) => f.id === cur);
+      cur = parent ? parent.parentId : null;
+    }
+    if (cycle) folder.parentId = null;
+  }
+  folderIds.clear();
+  for (const folder of libraryCache.folders) folderIds.add(folder.id);
   for (const item of libraryCache.items) {
-    if (!item.folderId) item.folderId = null;
+    if (!item.folderId || !folderIds.has(item.folderId)) item.folderId = null;
     if (!item.createdAt) item.createdAt = item.lastOpenedAt || Date.now();
     if (!item.lastOpenedAt) item.lastOpenedAt = item.createdAt;
   }
   return libraryCache;
+}
+
+// All folder ids in the subtree rooted at `id` (including `id` itself).
+function folderSubtreeIds(lib, id) {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of lib.folders) {
+      if (f && f.parentId && out.has(f.parentId) && !out.has(f.id)) {
+        out.add(f.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
 }
 
 const FOLDER_COLORS = ['#003e74', '#8a5a2b', '#4f6b4a', '#7a3b3b', '#5b4a7a', '#3f6b73', '#8a7a2b', '#5c5c5c'];
@@ -277,22 +320,29 @@ function registerLibraryIpc() {
     return { items, folders };
   });
 
-  // Library folders (flat, single level). Documents point at a folder through
-  // their folderId; documents without one live at the top level.
+  // Library folders form a tree: documents point at a folder through their
+  // folderId and folders point at their parent through parentId (null = top
+  // level). The renderer prevents cycles; these checks back that up.
   ipcMain.handle('library:folder-create', async (_event, payload) => {
     try {
       const p = payload || {};
       const lib = readLibrary();
+      let parentId = null;
+      if (p.parentId != null && p.parentId !== '') {
+        parentId = String(p.parentId);
+        if (!lib.folders.some((f) => f.id === parentId)) return { error: 'That folder no longer exists.' };
+      }
       const name = String(p.name || 'New folder').trim().slice(0, 80) || 'New folder';
       const folder = {
         id: newFolderId(),
         name,
         color: normalizeFolderColor(p.color),
+        parentId,
         createdAt: Date.now(),
       };
       lib.folders.push(folder);
       writeLibrary();
-      return { folder };
+      return { folder: { ...folder } };
     } catch (err) {
       return { error: err.message || String(err) };
     }
@@ -310,6 +360,18 @@ function registerLibraryIpc() {
         if (name) folder.name = name;
       }
       if (typeof p.color === 'string') folder.color = normalizeFolderColor(p.color);
+      if (p.parentId !== undefined) {
+        const nextParent = p.parentId == null || p.parentId === '' ? null : String(p.parentId);
+        if (nextParent) {
+          if (nextParent === folder.id) return { error: 'A folder cannot be moved inside itself.' };
+          if (!lib.folders.some((f) => f.id === nextParent)) return { error: 'That folder no longer exists.' };
+          // Refuse to move a folder into one of its own descendants.
+          if (folderSubtreeIds(lib, folder.id).has(nextParent)) {
+            return { error: 'A folder cannot be moved inside one of its own subfolders.' };
+          }
+        }
+        folder.parentId = nextParent;
+      }
       writeLibrary();
       return { folder: { ...folder } };
     } catch (err) {
@@ -321,9 +383,10 @@ function registerLibraryIpc() {
     try {
       if (!validId(id)) return { error: 'Unknown folder.' };
       const lib = readLibrary();
-      lib.folders = lib.folders.filter((f) => f.id !== id);
+      const removed = folderSubtreeIds(lib, id);
+      lib.folders = lib.folders.filter((f) => !removed.has(f.id));
       for (const item of lib.items) {
-        if (item.folderId === id) item.folderId = null;
+        if (removed.has(item.folderId)) item.folderId = null;
       }
       writeLibrary();
       return { ok: true };
@@ -386,6 +449,10 @@ function registerLibraryIpc() {
         } catch (_) {}
       }
       const paper = kind === 'notebook' && ['lined', 'squared', 'graph', 'dotted', 'isometric'].includes(p.paper) ? p.paper : 'lined';
+      // An explicit target folder (e.g. Finder folder import) wins; otherwise
+      // a re-imported file keeps whichever folder it was already filed in.
+      const requestedFolder =
+        typeof p.folderId === 'string' && lib.folders.some((f) => f.id === p.folderId) ? p.folderId : null;
       const item = {
         id,
         kind,
@@ -398,7 +465,7 @@ function registerLibraryIpc() {
             : null,
         pageCount: Number(p.pageCount) || 0,
         sourcePath,
-        folderId: existing ? existing.folderId || null : null,
+        folderId: requestedFolder || (existing ? existing.folderId || null : null),
         createdAt: existing ? existing.createdAt || now : now,
         lastOpenedAt: now,
       };
@@ -406,6 +473,53 @@ function registerLibraryIpc() {
       lib.items.unshift(item);
       writeLibrary();
       return { item: withThumb(item), reused: !!existing };
+    } catch (err) {
+      return { error: err.message || String(err) };
+    }
+  });
+
+  // Reads a dropped folder tree (nested folders + PDF documents) without
+  // importing anything yet: the renderer mirrors the structure through the
+  // normal folder-create / library-add calls so thumbnails, page counts and
+  // de-duplication behave exactly like a manually added document.
+  ipcMain.handle('library:scan-folder', async (_event, folderPath) => {
+    try {
+      if (typeof folderPath !== 'string' || !folderPath) return { error: 'No folder path.' };
+      const st = await fsp.stat(folderPath);
+      if (!st.isDirectory()) return { error: 'Not a folder.' };
+      const natural = (a, b) =>
+        String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+      const root = { name: path.basename(folderPath) || 'Imported folder', folders: [], files: [] };
+      let count = 0;
+      const MAX_FILES = 500;
+      const walk = async (dir, node, depth) => {
+        if (depth > 16) return;
+        let entries;
+        try {
+          entries = await fsp.readdir(dir, { withFileTypes: true });
+        } catch (_) {
+          return;
+        }
+        entries.sort((a, b) => natural(a.name, b.name));
+        for (const ent of entries) {
+          if (!ent.name || ent.name.startsWith('.')) continue;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) {
+            const child = { name: ent.name, folders: [], files: [] };
+            node.folders.push(child);
+            await walk(full, child, depth + 1);
+          } else if (ent.isFile() && /\.pdf$/i.test(ent.name)) {
+            if (count >= MAX_FILES) continue;
+            try {
+              const buf = await fsp.readFile(full);
+              node.files.push({ name: ent.name, path: full, data: new Uint8Array(buf) });
+              count++;
+            } catch (_) {}
+          }
+        }
+      };
+      await walk(folderPath, root, 0);
+      return { root, count };
     } catch (err) {
       return { error: err.message || String(err) };
     }
@@ -580,6 +694,10 @@ function buildMenu() {
       submenu: [
         { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
         { label: 'Redo', accelerator: 'Shift+CmdOrCtrl+Z', click: () => sendCommand('redo') },
+        { type: 'separator' },
+        { label: 'Find in PDF…', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('find') },
+        { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('find-next') },
+        { label: 'Find Previous', accelerator: 'Shift+CmdOrCtrl+G', click: () => sendCommand('find-prev') },
         { type: 'separator' },
         { role: 'cut' },
         { role: 'copy' },
