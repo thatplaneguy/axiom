@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { BrowserWindow } = require('electron');
 const { PDFDocument, PDFName, StandardFonts, rgb, degrees } = require('@cantoo/pdf-lib');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -2464,157 +2465,102 @@ async function run(win) {
     JSON.stringify(emptyScribble)
   );
 
-  // Scribble-to-erase must require an intentional back-and-forth scribble:
-  // fast cursive writing, short scratchy backtracks and single circled
-  // annotations must never trigger it, while fast sparse zigzags (only a
-  // handful of samples) and repeated loops should.
+  // Scribble-to-erase must require an intentional back-and-forth scribble.
+  // The fixtures below model real pen input: single print letters, connected
+  // repeated letters, cursive humps and loops, an organic signature, smooth
+  // waves, single circular annotations, a tiny two-turn scribble, drawn shapes
+  // and short backtracks must stay ink; zigzags at any angle (including
+  // rounded hairpins and very fast sparse input), progressing coils and
+  // repeated loops must be accepted.
   const scribbleGate = await ev(() => {
     const G = window.AnnotatorGeometry;
     const fast = [];
     for (let i = 0; i < 160; i++) {
       const t = i / 159;
-      fast.push({
-        x: 90 + t * 260 + Math.sin(t * 40) * 5,
-        y: 300 + Math.sin(t * Math.PI * 2 * 13) * 18 + Math.sin(t * Math.PI * 2 * 4.2) * 24,
-      });
+      fast.push({ x: 90 + t * 260 + Math.sin(t * 40) * 5, y: 300 + Math.sin(t * Math.PI * 2 * 13) * 18 + Math.sin(t * Math.PI * 2 * 4.2) * 24 });
     }
-    // Short scratchy backtracks (two quick passes plus a tiny tail) are not a
-    // full scribble and must stay ink.
     const scratch = [];
-    const segs = [
-      [100, 300, 150, 292],
-      [150, 292, 102, 308],
-      [102, 308, 116, 304],
-    ];
-    for (const s of segs) {
-      for (let k = 0; k < 12; k++) {
-        const f = k / 12;
-        scratch.push({ x: s[0] + (s[2] - s[0]) * f, y: s[1] + (s[3] - s[1]) * f });
-      }
+    for (const seg of [[100,300,150,292],[150,292,102,308],[102,308,116,304]]) {
+      for (let k = 0; k < 12; k++) { const f = k / 12; scratch.push({ x: seg[0] + (seg[2]-seg[0])*f, y: seg[1] + (seg[3]-seg[1])*f }); }
     }
-    // One gentle smooth wave (the same shape as the reopened-document draw)
-    // and a taller one must stay ink even though an oblique projection can
-    // cross an axis three times.
-    const wave = (amp) => {
-      const pts = [];
-      for (let i = 0; i <= 16; i++) {
-        const t = i / 16;
-        pts.push({ x: (0.55 + 0.3 * t) * 595.28, y: (0.55 + amp * Math.sin(Math.PI * 2 * t)) * 841.89 });
+    const wave = (amp) => { const pts=[]; for (let i=0;i<=16;i++){ const t=i/16; pts.push({x:(0.55+0.3*t)*595.28, y:(0.55+amp*Math.sin(Math.PI*2*t))*841.89}); } return pts; };
+    const poly = (segments, per = 10) => { const pts=[]; for(const seg of segments){ for(let i=0;i<per;i++){ const f=i/per; pts.push({x:seg[0]+(seg[2]-seg[0])*f, y:seg[1]+(seg[3]-seg[1])*f}); } } const l=segments[segments.length-1]; pts.push({x:l[2],y:l[3]}); return pts; };
+    const curve = (fn, n = 80) => { const pts=[]; for (let i=0;i<=n;i++) pts.push(fn(i/n)); return pts; };
+    const rotate = (pts, deg, cx, cy) => { const r=deg*Math.PI/180; return pts.map(p=>{ const dx=p.x-cx, dy=p.y-cy; return { x:cx+dx*Math.cos(r)-dy*Math.sin(r), y:cy+dx*Math.sin(r)+dy*Math.cos(r) }; }); };
+    const zig = ({ x=130,y=270,w=110,h=50,passes=5,angle=0,rounded=false,arc=4 }) => {
+      const pts=[];
+      if (!rounded) {
+        for (let row=0; row<passes; row++) { const yy=y+(h*row)/(passes-1); for (let i=0;i<=16;i++){ const f=i/16; pts.push({ x: row%2===0 ? x+w*f : x+w-w*f, y: yy+Math.sin(f*Math.PI)*arc }); } }
+      } else {
+        for (let row=0; row<passes; row++) {
+          const yy=y+(h*row)/(passes-1); const ltr=row%2===0;
+          for (let i=0;i<=12;i++){ const f=i/12; pts.push({ x: ltr ? x+w*f : x+w-w*f, y: yy+Math.sin(f*Math.PI)*2 }); }
+          if (row<passes-1) { const cx=ltr?x+w:x; const rad=h/(passes-1)/2, cy=yy+rad; for (let k=1;k<=8;k++){ const a=(ltr?-Math.PI/2:Math.PI/2)+Math.PI*k/8; pts.push({ x:cx+Math.cos(a)*6, y:cy+Math.sin(a)*rad }); } }
+        }
       }
-      return pts;
+      return angle ? rotate(pts, angle, x+w/2, y+h/2) : pts;
     };
-    const letterM = [[100, 260], [100, 200], [125, 230], [150, 200], [150, 260]].map(([x, y]) => ({ x, y }));
-    const letterW = [[100, 200], [108, 260], [116, 230], [124, 260], [132, 200]].map(([x, y]) => ({ x, y }));
+    const letterM = [[100,260],[100,200],[125,230],[150,200],[150,260]].map(([x,y])=>({x,y}));
+    const letterW = [[100,200],[108,260],[116,230],[124,260],[132,200]].map(([x,y])=>({x,y}));
+    const letterN = poly([[100,260,100,200],[100,200,140,260],[140,260,140,200]]);
+    const letterZ = poly([[100,200,150,200],[150,200,100,260],[100,260,150,260]]);
+    const letterE = poly([[150,200,100,200],[100,200,100,260],[100,260,150,260],[100,260,100,230],[100,230,140,230]]);
+    const letterMMM = poly([[100,270,100,190],[100,190,125,240],[125,240,150,190],[150,190,150,270],[150,270,175,190],[175,190,200,240],[200,240,225,190],[225,190,225,270]]);
+    const cursiveU = curve(t=>{const a=t*4*Math.PI; return {x:100+t*140+Math.sin(a)*6, y:250-Math.abs(Math.sin(a))*35};}, 80);
+    const cursiveLoopy = curve(t=>{const a=t*5*Math.PI*2; return {x:100+t*120+Math.cos(a)*9, y:240+Math.sin(a)*20};}, 100);
+    const cursiveLoopyTight = curve(t=>{const a=t*4*Math.PI*2; return {x:100+t*64+Math.cos(a)*8, y:240+Math.sin(a)*18};}, 90);
+    const cursivePhrase = curve(t=>{const a=t*8*Math.PI; return {x:90+t*210, y:240-Math.abs(Math.sin(a))*30+Math.sin(t*9)*3};}, 160);
+    const signature = curve(t=>{const e=t*t; return {x:90+t*150+Math.sin(t*17)*18*e, y:250+Math.sin(t*11)*20*e+Math.sin(t*29)*8*e};}, 80);
+    const circleOnce = curve(t=>{const a=-1+t*Math.PI*2.4; return {x:200+Math.cos(a)*55, y:300+Math.sin(a)*30};}, 50);
+    const tinyDoubleLoop = curve(t=>{const a=t*Math.PI*4.2; return {x:120+Math.cos(a)*10+t*4, y:250+Math.sin(a)*14};}, 50);
+    const star5 = poly([[150,200,100,270],[100,270,185,235],[185,235,120,235],[120,235,170,270],[170,270,150,200]]);
+    const boxShape = poly([[100,220,160,220],[160,220,160,280],[160,280,100,280],[100,280,100,220],[100,220,160,220]]);
     const intentional = [];
-    for (let row = 0; row < 5; row++) {
-      const yy = 272 + (50 * row) / 4;
-      for (let i = 0; i <= 16; i++) {
-        const f = i / 16;
-        const xx = row % 2 === 0 ? 140 + 110 * f : 250 - 110 * f;
-        intentional.push({ x: xx, y: yy + Math.sin(f * Math.PI) * 4 });
-      }
-    }
-    // Tilted fast zigzag at an arbitrary angle (24°), only 4 samples per pass.
-    const tiltedRaw = [];
-    for (let i = 0; i <= 16; i++) {
-      const p = i / 4;
-      const seg = Math.min(3, Math.floor(p));
-      const f = p - seg;
-      tiltedRaw.push({ x: 110 + p * 34, y: 250 + (seg % 2 ? 1 - f : f) * 32 });
-    }
-    const tiltRad = (24 * Math.PI) / 180;
-    const tilted = tiltedRaw.map((p) => {
-      const dx = p.x - 180;
-      const dy = p.y - 280;
-      return { x: 180 + dx * Math.cos(tiltRad) - dy * Math.sin(tiltRad), y: 280 + dx * Math.sin(tiltRad) + dy * Math.cos(tiltRad) };
-    });
-    // Sloppy vertical zigzag and a sparse diagonal zigzag.
-    const sloppyV = [[130, 280], [150, 310], [170, 285], [190, 318], [215, 290], [235, 324]].map(([x, y]) => ({ x, y }));
-    const diagZig = [[130, 300], [200, 260], [150, 330], [220, 290], [170, 360], [236, 318], [190, 392]].map(([x, y]) => ({ x, y }));
+    for (let row=0; row<5; row++) { const yy=272+(50*row)/4; for (let i=0;i<=16;i++){ const f=i/16; const xx=row%2===0?140+110*f:250-110*f; intentional.push({x:xx, y:yy+Math.sin(f*Math.PI)*4}); } }
+    // Rotated fast zigzag: 4 passes at 24 degrees, 4 samples per pass.
+    const tiltSeed = [];
+    for (let row=0; row<4; row++) { const yy=632+(40*row)/3; for (let i=0;i<=4;i++){ const f=i/4; tiltSeed.push({ x: row%2===0 ? 140+110*f : 250-110*f, y: yy+Math.sin(f*Math.PI)*3 }); } }
+    const tilted = rotate(tiltSeed, 24, 195, 652);
+    const sloppyV = [[130,280],[150,310],[170,285],[190,318],[215,290],[235,324]].map(([x,y])=>({x,y}));
+    const diagZig = [[130,300],[200,260],[150,330],[220,290],[170,360],[236,318],[190,392]].map(([x,y])=>({x,y}));
     const coilPts = [];
-    for (let i = 0; i <= 60; i++) {
-      const t = i / 20;
-      const a = t * Math.PI * 2;
-      coilPts.push({ x: 170 + Math.cos(a) * 24 + (t * 50) / 3, y: 300 + Math.sin(a) * 18 });
-    }
-    const fig8 = (turns, prog) => {
-      const pts = [];
-      const n = Math.round(turns * 20);
-      for (let i = 0; i <= n; i++) {
-        const t = i / 20;
-        const a = t * Math.PI * 2;
-        pts.push({ x: 170 + Math.sin(a) * 40 + (t * prog) / turns, y: 300 + Math.sin(2 * a) * 22 });
-      }
-      return pts;
-    };
-    // Very fast scribble: only the 4 corner/turn samples reach the event log.
-    const fastSparse = [
-      { x: 140, y: 272 },
-      { x: 250, y: 272 },
-      { x: 140, y: 297 },
-      { x: 250, y: 322 },
-    ];
-    // Same fast sparse scribble arriving at a coarse 2 samples per pass.
-    const fastSparseLoop = [{ x: 140, y: 272 }, { x: 250, y: 272 }, { x: 140, y: 297 }, { x: 195, y: 322 }];
-    // A single circled annotation (~1.15 turns) is not a scribble.
-    const ellipse = (turns) => {
-      const pts = [];
-      const n = Math.round(turns * 24);
-      for (let i = 0; i <= n; i++) {
-        const a = (i / 24) * Math.PI * 2;
-        pts.push({ x: 300 + Math.cos(a) * 60, y: 400 + Math.sin(a) * 40 });
-      }
-      return pts;
-    };
-    const loopOnce = ellipse(1.15);
-    const loopScribble = ellipse(2);
-    return {
-      fast: G.detectScribble(fast),
-      scratch: G.detectScribble(scratch),
-      wave: G.detectScribble(wave(0.02), 1.8),
-      waveTall: G.detectScribble(wave(0.05), 1.8),
-      letterM: G.detectScribble(letterM),
-      letterW: G.detectScribble(letterW),
-      intentional: G.detectScribble(intentional),
-      tilted: G.detectScribble(tilted),
-      sloppyV: G.detectScribble(sloppyV),
-      diagZig: G.detectScribble(diagZig),
-      coil: G.detectScribble(coilPts),
-      fig8: G.detectScribble(fig8(2.5, 20)),
-      singleFig8: G.detectScribble(fig8(1, 0)),
-      fastSparse: G.detectScribble(fastSparse),
-      fastSparseLoop: G.detectScribble(fastSparseLoop),
-      loopOnce: G.detectScribble(loopOnce),
-      loopScribble: G.detectScribble(loopScribble),
+    for (let i=0;i<=60;i++){ const t=i/20; const a=t*Math.PI*2; coilPts.push({ x:170+Math.cos(a)*24+(t*50)/3, y:300+Math.sin(a)*18 }); }
+    const fig8 = (turns, prog) => { const pts=[]; const n=Math.round(turns*20); for(let i=0;i<=n;i++){ const t=i/20; const a=t*Math.PI*2; pts.push({x:170+Math.sin(a)*40+(t*prog)/turns, y:300+Math.sin(2*a)*22}); } return pts; };
+    const fastSparse = [{x:140,y:272},{x:250,y:272},{x:140,y:297},{x:250,y:322}];
+    const fastSparseLoop = [{x:140,y:272},{x:250,y:272},{x:140,y:297},{x:195,y:322}];
+    const loopOnce = (()=>{ const pts=[]; for(let i=0;i<=28;i++){ const a=(i/24)*Math.PI*2; pts.push({x:300+Math.cos(a)*60, y:400+Math.sin(a)*40}); } return pts; })();
+    const loopScribble = (()=>{ const pts=[]; for(let i=0;i<=48;i++){ const a=(i/24)*Math.PI*2; pts.push({x:300+Math.cos(a)*60, y:400+Math.sin(a)*40}); } return pts; })();
+    const rounded = zig({ rounded: true, passes: 5 });
+    const verticalZig = zig({ w: 110, h: 44, passes: 5, angle: 90 });
+    const shortCrossout = zig({ x:150, y:290, w:62, h:20, passes:4, arc:1 });    const cases = {
+      fast, scratch, wave: wave(0.02), waveTall: wave(0.05), letterM, letterW, letterN, letterZ, letterE, letterMMM, cursiveU, cursiveLoopy, cursiveLoopyTight, cursivePhrase, signature, circleOnce, tinyDoubleLoop, star5, boxShape, loopOnce, singleFig8: fig8(1,0),
+      intentional, tilted, sloppyV, diagZig, coil: coilPts, fig8: fig8(2.5,20), fastSparse, fastSparseLoop, loopScribble, rounded, verticalZig, shortCrossout,
+    };    return {
+      ...Object.fromEntries(Object.entries(cases).map(([name, pts]) => [name, G.detectScribble(pts)])),
       fastPts: fast,
     };
   });
+  const inkOnly = [
+    'fast', 'scratch', 'wave', 'waveTall',
+    'letterM', 'letterW', 'letterN', 'letterZ', 'letterE', 'letterMMM',
+    'cursiveU', 'cursiveLoopy', 'cursiveLoopyTight', 'cursivePhrase', 'signature',
+    'circleOnce', 'tinyDoubleLoop', 'star5', 'boxShape', 'loopOnce', 'singleFig8',
+  ];
+  const scribbleOnly = [
+    'intentional', 'tilted', 'sloppyV', 'diagZig', 'coil', 'fig8',
+    'fastSparse', 'fastSparseLoop', 'loopScribble', 'rounded', 'verticalZig', 'shortCrossout',
+  ];
   const scribbleGateOk =
-    scribbleGate.fast.scribble === false &&
-    scribbleGate.scratch.scribble === false &&
-    scribbleGate.wave.scribble === false &&
-    scribbleGate.waveTall.scribble === false &&
-    scribbleGate.letterM.scribble === false &&
-    scribbleGate.letterW.scribble === false &&
-    scribbleGate.loopOnce.scribble === false &&
-    scribbleGate.singleFig8.scribble === false &&
-    scribbleGate.intentional.scribble === true &&
+    inkOnly.every((k) => scribbleGate[k] && scribbleGate[k].scribble === false) &&
+    scribbleOnly.every((k) => scribbleGate[k] && scribbleGate[k].scribble === true) &&
     scribbleGate.intentional.reversals >= 4 &&
     scribbleGate.intentional.longSweeps >= 4 &&
     scribbleGate.intentional.avgSweepRatio >= 0.72 &&
-    scribbleGate.tilted.scribble === true &&
     scribbleGate.tilted.longSweeps >= 3 &&
-    scribbleGate.sloppyV.scribble === true &&
     scribbleGate.sloppyV.longSweeps >= 4 &&
-    scribbleGate.diagZig.scribble === true &&
     scribbleGate.diagZig.longSweeps >= 4 &&
-    scribbleGate.coil.scribble === true &&
     scribbleGate.coil.kind === 'coil' &&
-    scribbleGate.fig8.scribble === true &&
-    scribbleGate.fastSparse.scribble === true &&
-    scribbleGate.fastSparse.longSweeps >= 3 &&
-    scribbleGate.fastSparseLoop.scribble === true &&
-    scribbleGate.loopScribble.scribble === true;
+    scribbleGate.fastSparse.longSweeps >= 3;
   const brief = (r) => ({
     s: r.scribble,
     kind: r.kind,
@@ -2623,29 +2569,13 @@ async function run(win) {
     rev: r.reversals,
     avg: +(r.avgSweepRatio || 0).toFixed(2),
     cusp: r.avgCuspCos == null ? null : +r.avgCuspCos.toFixed(2),
+    gr: r.goodRatio == null ? null : +r.goodRatio.toFixed(2),
+    st: r.straightness == null ? null : +r.straightness.toFixed(2),
   });
   record(
-    'scribble detection rejects fast cursive writing, letters, gentle smooth waves, short two-pass backtracks and single loops; accepts intentional zigzags (tilted/sloppy/diagonal/sparse), coils and repeated-loop scribbles',
+    'scribble detection rejects handwriting (letters, connected words, cursive humps/loops, signatures), gentle waves, single circles, tiny loops, shapes and short backtracks; accepts intentional zigzags (tilted, vertical, sloppy, diagonal, rounded, sparse), coils and repeated loops',
     scribbleGateOk,
-    JSON.stringify({
-      fast: brief(scribbleGate.fast),
-      scratch: brief(scribbleGate.scratch),
-      wave: brief(scribbleGate.wave),
-      waveTall: brief(scribbleGate.waveTall),
-      letterM: brief(scribbleGate.letterM),
-      letterW: brief(scribbleGate.letterW),
-      intentional: brief(scribbleGate.intentional),
-      tilted: brief(scribbleGate.tilted),
-      sloppyV: brief(scribbleGate.sloppyV),
-      diagZig: brief(scribbleGate.diagZig),
-      coil: brief(scribbleGate.coil),
-      fig8: brief(scribbleGate.fig8),
-      singleFig8: brief(scribbleGate.singleFig8),
-      fastSparse: brief(scribbleGate.fastSparse),
-      fastSparseLoop: brief(scribbleGate.fastSparseLoop),
-      loopOnce: brief(scribbleGate.loopOnce),
-      loopScribble: brief(scribbleGate.loopScribble),
-    })
+    JSON.stringify(Object.fromEntries([...inkOnly, ...scribbleOnly].map((k) => [k, brief(scribbleGate[k])])))
   );
 
   // Drawing fast cursive writing across an existing stroke must not erase it.
@@ -2762,20 +2692,23 @@ async function run(win) {
     JSON.stringify({ draw: fastScribbleDraw.strokes, ...fastScribbleState })
   );
   // Real fast tilted zigzag (arbitrary angle) and a progressing coil over
-  // existing ink must erase it too (and each erase is undoable).
+  // existing ink must erase it too (and each erase is undoable). The tilted
+  // zigzag is a true back-and-forth set of passes, rotated 18°: 4 passes with
+  // 8 samples each.
   const tiltZig = [];
-  for (let i = 0; i <= 12; i++) {
-    const p = i / 3;
-    const seg = Math.min(3, Math.floor(p));
-    const f = p - seg;
-    tiltZig.push({ x: 130 + p * 38, y: 632 + (seg % 2 ? 1 - f : f) * 28 });
+  for (let row = 0; row < 4; row++) {
+    const yy = 634 + row * 16;
+    for (let i = 0; i <= 8; i++) {
+      const f = i / 8;
+      tiltZig.push({ x: row % 2 === 0 ? 150 + 90 * f : 240 - 90 * f, y: yy + Math.sin(f * Math.PI) * 2 });
+    }
   }
   const tiltRad = (18 * Math.PI) / 180;
   const tiltFrac = tiltZig.map((p) => {
-    const dx = p.x - 205;
+    const dx = p.x - 195;
     const dy = p.y - 660;
     return {
-      x: (205 + dx * Math.cos(tiltRad) - dy * Math.sin(tiltRad)) / A4.width,
+      x: (195 + dx * Math.cos(tiltRad) - dy * Math.sin(tiltRad)) / A4.width,
       y: (660 + dx * Math.sin(tiltRad) + dy * Math.cos(tiltRad)) / A4.height,
       p: 0.5,
     };
@@ -2809,6 +2742,127 @@ async function run(win) {
     'scribble-to-erase works for a progressing 3-loop coil over ink (and undo restores the erased stroke)',
     coilDraw.strokes === 4 && coilState.count === 4 && /Scribble erased 1 stroke/.test(coilState.toast) && coilState.afterUndo === 5,
     JSON.stringify({ draw: coilDraw.strokes, ...coilState })
+  );
+
+  // Path-limited erase: only ink the gesture actually crosses is removed.
+  // A and B run through the zigzag passes and must go; E sits in the empty
+  // middle of the zigzag band and C just below the last pass (inside the
+  // old padded bounding box) but neither is touched by the pen path, so both
+  // must survive. Undo restores A and B in their original slots.
+  await ev(() => {
+    window.__annotator.setTool('pen');
+    window.__annotator.setToolSize(2);
+    window.__annotator.setColor('#111827');
+  });
+  const segStroke = (x1, y1, x2, y2, n) => {
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const f = i / n;
+      pts.push({ x: (x1 + (x2 - x1) * f) / A4.width, y: (y1 + (y2 - y1) * f) / A4.height, p: 0.5 });
+    }
+    return pts;
+  };
+  const pathStrokes = [
+    segStroke(220, 690, 220, 782, 24), // A: vertical, crosses every pass
+    segStroke(145, 700, 295, 772, 24), // B: diagonal, crosses the middle passes
+    segStroke(140, 780, 300, 780, 24), // C: below the last pass, inside old pad
+    segStroke(175, 736, 265, 736, 24), // E: inside the band, between passes
+  ];
+  let pathDrawCount = 0;
+  for (let i = 0; i < pathStrokes.length; i++) {
+    r2 = await ev(pageDrawStroke, { pageNum: 2, points: pathStrokes[i], pointerId: 70 + i, pointerType: 'pen' });
+    pathDrawCount = r2.strokes;
+  }
+  const pathZigFrac = [];
+  for (let row = 0; row < 4; row++) {
+    const yy = 700 + row * 24;
+    for (let i = 0; i <= 12; i++) {
+      const f = i / 12;
+      pathZigFrac.push({ x: (row % 2 === 0 ? 160 + 120 * f : 280 - 120 * f) / A4.width, y: yy / A4.height, p: 0.5 });
+    }
+  }
+  r2 = await ev(pageDrawStroke, { pageNum: 2, points: pathZigFrac, pointerId: 74, pointerType: 'pen' });
+  const pathErase = await ev(() => {
+    const starts = [];
+    for (let i = 0; i < window.__annotator.getStrokeCount(2); i++) {
+      const s = window.__annotator.getStroke(2, i);
+      starts.push({ x: Math.round(s.points[0].x), y: Math.round(s.points[0].y), tool: s.tool });
+    }
+    const toast = document.querySelector('#toast').textContent;
+    window.__annotator.undo();
+    const afterUndo = window.__annotator.getStrokeCount(2);
+    const a = window.__annotator.getStroke(2, 5);
+    const b = window.__annotator.getStroke(2, 6);
+    const restored = [
+      { x: Math.round(a.points[0].x), y: Math.round(a.points[0].y) },
+      { x: Math.round(b.points[0].x), y: Math.round(b.points[0].y) },
+    ];
+    for (let i = 0; i < 4; i++) window.__annotator.undo();
+    return { starts, toast, afterUndo, restored, finalCount: window.__annotator.getStrokeCount(2) };
+  });
+  const hasStart = (x, y) => pathErase.starts.some((p) => Math.abs(p.x - x) <= 2 && Math.abs(p.y - y) <= 2);
+  record(
+    'path-limited scribble-to-erase removes only the two strokes the zigzag crosses, keeps ink inside the band and just outside the last pass (both would have been erased by the old padded bbox), and undo restores the erased pair in order',
+    pathDrawCount === 9 &&
+      r2.strokes === 7 &&
+      /Scribble erased 2 strokes/.test(pathErase.toast) &&
+      !hasStart(220, 690) &&
+      !hasStart(145, 700) &&
+      hasStart(140, 780) &&
+      hasStart(175, 736) &&
+      pathErase.afterUndo === 9 &&
+      Math.abs(pathErase.restored[0].x - 220) <= 2 &&
+      Math.abs(pathErase.restored[0].y - 690) <= 2 &&
+      Math.abs(pathErase.restored[1].x - 145) <= 2 &&
+      Math.abs(pathErase.restored[1].y - 700) <= 2 &&
+      pathErase.finalCount === 5,
+    JSON.stringify({ pathDrawCount, afterScribble: r2.strokes, ...pathErase })
+  );
+
+  // A hand-written connected "M" (two tall humps) drawn over existing ink is
+  // ordinary handwriting, not a crossing-out gesture: both the old ink and
+  // the new letter stroke must remain.
+  const inkLine = segStroke(120, 816, 330, 816, 24);
+  r2 = await ev(pageDrawStroke, { pageNum: 2, points: inkLine, pointerId: 76, pointerType: 'pen' });
+  const inkLineCount = r2.strokes;
+  const mLetter = [];
+  const mSegs = [[180, 830, 180, 770], [180, 770, 205, 805], [205, 805, 230, 770], [230, 770, 230, 830]];
+  for (const seg of mSegs) {
+    for (let i = 0; i < 12; i++) {
+      const f = i / 12;
+      mLetter.push({ x: (seg[0] + (seg[2] - seg[0]) * f) / A4.width, y: (seg[1] + (seg[3] - seg[1]) * f) / A4.height, p: 0.5 });
+    }
+  }
+  mLetter.push({ x: mSegs[3][2] / A4.width, y: mSegs[3][3] / A4.height, p: 0.5 });
+  r2 = await ev(pageDrawStroke, { pageNum: 2, points: mLetter, pointerId: 77, pointerType: 'pen' });
+  const mOverInk = await ev(() => {
+    const line = window.__annotator.getStroke(2, 5);
+    const letter = window.__annotator.getStroke(2, 6);
+    const out = {
+      count: window.__annotator.getStrokeCount(2),
+      lineStart: line && line.points.length ? { x: Math.round(line.points[0].x), y: Math.round(line.points[0].y) } : null,
+      letterStart: letter && letter.points.length ? { x: Math.round(letter.points[0].x), y: Math.round(letter.points[0].y) } : null,
+      letterTool: letter && letter.tool,
+    };
+    window.__annotator.undo();
+    window.__annotator.undo();
+    out.afterUndo = window.__annotator.getStrokeCount(2);
+    return out;
+  });
+  record(
+    'handwriting (a connected print M) drawn across existing ink does not trigger scribble-to-erase; both the old ink and the new letter stroke are kept',
+    inkLineCount === 6 &&
+      r2.strokes === 7 &&
+      mOverInk.count === 7 &&
+      mOverInk.lineStart &&
+      Math.abs(mOverInk.lineStart.x - 120) <= 2 &&
+      Math.abs(mOverInk.lineStart.y - 816) <= 2 &&
+      mOverInk.letterStart &&
+      Math.abs(mOverInk.letterStart.x - 180) <= 3 &&
+      Math.abs(mOverInk.letterStart.y - 830) <= 3 &&
+      mOverInk.letterTool === 'pen' &&
+      mOverInk.afterUndo === 5,
+    JSON.stringify({ inkLineCount, draw: r2.strokes, ...mOverInk })
   );
   await sleep(500);
   const p2Shot = await screenshot('07b-notebook-page2.png');
@@ -7350,6 +7404,11 @@ async function run(win) {
       barHidden: document.querySelector('#find-bar').hidden,
       toastText: document.querySelector('#toast').textContent,
     };
+    // A hidden BrowserWindow may never commit frames, leaving CSS transitions
+    // stuck at their start value. Measure the settled style instead.
+    const noToastTransition = document.createElement('style');
+    noToastTransition.textContent = '#toast{transition:none !important}';
+    document.head.appendChild(noToastTransition);
     window.__annotator.showToast('Scribble erased 3 strokes', 'info', 1200);
     await wait(60);
     const toast = document.querySelector('#toast');
@@ -7378,6 +7437,7 @@ async function run(win) {
       transform: getComputedStyle(nt).transform,
       within: ntr.left >= 0 && ntr.top >= 0 && ntr.right <= window.innerWidth && ntr.bottom <= window.innerHeight && Math.abs(ntr.bottom - window.innerHeight) < 80,
     };
+    noToastTransition.remove();
     await wait(500);
     if (paletteBefore === null) localStorage.removeItem('pdfAnnotator.floatPalette');
     else localStorage.setItem('pdfAnnotator.floatPalette', paletteBefore);
@@ -7454,6 +7514,595 @@ async function run(win) {
     JSON.stringify({ find: presentationRot.btnFindDisabled, pages: presentationRot.btnPagesDisabled, findInPresentation: presentationRot.findInPresentation })
   );
 
+
+  // 21j. Multiple windows: New Window on the library, card "Open in new
+  // window", independent tool/zoom state, same PDF in two windows with
+  // page-merged ink, stale page-structure conflict + reload, and a guarded
+  // window that flushes autosave before closing without touching the other.
+  const evOn = async (target, fn, ...args) => {
+    const code = `(${fn.toString()})(...${JSON.stringify(args)})`;
+    return await target.webContents.executeJavaScript(code, true);
+  };
+  const waitMs = async (fn, ms = 10000, label = 'condition') => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      let value = null;
+      try {
+        value = await fn();
+      } catch (_) {
+        value = null;
+      }
+      if (value) return value;
+      await sleep(60);
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  const liveWindowIds = () =>
+    new Set(
+      BrowserWindow.getAllWindows()
+        .filter((w) => !w.isDestroyed())
+        .map((w) => w.id)
+    );
+  const waitWinReady = async (target, ms = 20000) => {
+    await waitMs(() => target.webContents.executeJavaScript('!!window.__APP_READY__', true), ms, 'window ready');
+  };
+  const newWindowAfter = async (ids, ms = 12000) => {
+    return await waitMs(
+      () => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !ids.has(w.id)),
+      ms,
+      'new window'
+    );
+  };
+  const trackWindow = (target, tag) => {
+    target.webContents.on('console-message', (...args) => {
+      const details = args.find((a) => a && typeof a === 'object' && typeof a.message === 'string');
+      if (details) logs.push(`[${tag}] [${details.level}] ${details.message}`);
+      else logs.push(`[${tag}] [${args[1]}] ${args[2]}`);
+    });
+    target.webContents.on('preload-error', (_e, p, err) => logs.push(`[${tag}] [preload-error] ${p}: ${err}`));
+    target.webContents.on('render-process-gone', (_e, details) =>
+      logs.push(`[${tag}] [render-process-gone] ${JSON.stringify(details)}`)
+    );
+  };
+  const closeWin = async (target, ms = 10000) => {
+    if (!target || target.isDestroyed()) return;
+    target.close();
+    await waitMs(() => target.isDestroyed(), ms, 'window closed');
+  };
+
+  const mwCreated = await ev(async ({ a, b }) => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 15000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await fn();
+        if (v) return v;
+        await wait(60);
+      }
+      return null;
+    };
+    const openFresh = async (b64, name) => {
+      const ok = await window.__annotator.loadBase64(b64, name);
+      if (!ok) return null;
+      await waitFor(() => {
+        const s = window.__annotator.getState();
+        return !!(s.itemId && s.pageCount === 3 && !s.loading && !s.exporting);
+      });
+      const id = window.__annotator.getState().itemId;
+      await wait(240);
+      await window.__annotator.goHome();
+      await wait(180);
+      return id;
+    };
+    const countBefore = (await window.__annotator.getLibrary()).length;
+    const idA = await openFresh(a, 'Multi A.pdf');
+    const idB = await openFresh(b, 'Multi B.pdf');
+    return { idA, idB, countBefore };
+  }, { a: generatedPdfB64, b: testB64 });
+  record(
+    'multi-window setup: two fresh library PDFs added (then removed at the end)',
+    !!mwCreated.idA && !!mwCreated.idB && mwCreated.idA !== mwCreated.idB,
+    JSON.stringify(mwCreated)
+  );
+
+  // (1) Library card menu → Open in new window. The first window stays home,
+  // the second boots straight onto the chosen item.
+  const beforeCardWin = liveWindowIds();
+  const cardMenu = await ev((id) => {
+    const card = document.querySelector(`.lib-card[data-id="${id}"]`);
+    if (!card) return { error: 'no card' };
+    const more = card.querySelector('.lib-more');
+    more.click();
+    const menu = card.querySelector('.lib-menu');
+    const menuShown = !menu.hidden;
+    const labels = Array.from(menu.querySelectorAll('.menu-item')).map((el) => el.textContent.trim());
+    const before = window.__annotator.getState();
+    const homeVisible = window.__annotator.getToolbarState().homeVisible;
+    card.querySelector('.lib-open-new').click();
+    return {
+      labels,
+      menuShown,
+      menuClosedAfter: menu.hidden,
+      homeVisible,
+      itemId: before.itemId,
+    };
+  }, mwCreated.idA);
+  const w2 = await newWindowAfter(beforeCardWin);
+  trackWindow(w2, 'w2');
+  await waitWinReady(w2);
+  await sleep(200);
+  const w2State = await evOn(w2, () => {
+    const s = window.__annotator.getState();
+    return {
+      itemId: s.itemId,
+      fileName: s.fileName,
+      pageCount: s.pageCount,
+      itemRev: s.itemRev,
+      homeVisible: window.__annotator.getToolbarState().homeVisible,
+      title: document.title,
+    };
+  });
+  const w1AfterCard = await ev(() => {
+    const s = window.__annotator.getState();
+    return { itemId: s.itemId, homeVisible: window.__annotator.getToolbarState().homeVisible, title: document.title };
+  });
+  record(
+    'library card menu has Open in new window; it opens a second window on that PDF and leaves the first window at home',
+    cardMenu.menuShown === true &&
+      cardMenu.menuClosedAfter === true &&
+      cardMenu.labels.includes('Open in new window') &&
+      cardMenu.homeVisible === true &&
+      cardMenu.itemId === null &&
+      w2State.itemId === mwCreated.idA &&
+      w2State.fileName === 'Multi A.pdf' &&
+      w2State.pageCount === 3 &&
+      w2State.homeVisible === false &&
+      w1AfterCard.homeVisible === true &&
+      w1AfterCard.itemId === null &&
+      w1AfterCard.title === 'Axiom',
+    JSON.stringify({ menu: cardMenu, w2: w2State, w1: w1AfterCard })
+  );
+
+  // (2) Different documents in each window; tool and zoom changes stay local.
+  await ev((id) => window.__annotator.openLibraryItem(id), mwCreated.idB);
+  await waitMs(async () => {
+    const s = await ev(() => window.__annotator.getState());
+    return s.itemId === mwCreated.idB && !s.loading && s.pageCount === 3;
+  }, 15000, 'B open in first window');
+  await ev(() => {
+    window.__annotator.setTool('fineliner');
+    window.__annotator.setZoom(1.4);
+  });
+  await evOn(w2, () => {
+    window.__annotator.setTool('highlighter');
+    window.__annotator.setZoom(1.15);
+  });
+  await sleep(300);
+  const isoW1 = await ev(() => window.__annotator.getState());
+  const isoW2 = await evOn(w2, () => window.__annotator.getState());
+  record(
+    'two windows keep independent documents, tools and zoom',
+    isoW1.itemId === mwCreated.idB &&
+      isoW1.fileName === 'Multi B.pdf' &&
+      isoW2.itemId === mwCreated.idA &&
+      isoW2.fileName === 'Multi A.pdf' &&
+      isoW1.tool === 'fineliner' &&
+      isoW2.tool === 'highlighter' &&
+      Math.abs(isoW1.zoom - 1.4) < 0.02 &&
+      Math.abs(isoW2.zoom - 1.15) < 0.02,
+    JSON.stringify({
+      w1: { itemId: isoW1.itemId, file: isoW1.fileName, tool: isoW1.tool, zoom: isoW1.zoom },
+      w2: { itemId: isoW2.itemId, file: isoW2.fileName, tool: isoW2.tool, zoom: isoW2.zoom },
+    })
+  );
+
+  // (3) Same library PDF in two windows: ink on different pages merges into
+  // the shared sidecar and both pages reload later.
+  const w1BeforeNew = await ev(() => {
+    const s = window.__annotator.getState();
+    return { itemId: s.itemId, fileName: s.fileName, tool: s.tool, zoom: s.zoom, undo: s.undo };
+  });
+  const beforeW4 = liveWindowIds();
+  const apiNewRes = await ev((id) => window.__annotator.openLibraryItemInNewWindow(id), mwCreated.idA);
+  const w4 = await newWindowAfter(beforeW4);
+  trackWindow(w4, 'w4');
+  await waitWinReady(w4);
+  await sleep(180);
+  const w1AfterNew = await ev(() => {
+    const s = window.__annotator.getState();
+    return { itemId: s.itemId, fileName: s.fileName, tool: s.tool, zoom: s.zoom, undo: s.undo };
+  });
+
+  const pagePoints = [
+    { x: 0.28, y: 0.3 },
+    { x: 0.36, y: 0.36 },
+    { x: 0.44, y: 0.4 },
+    { x: 0.5, y: 0.43 },
+  ];
+  const drawIn = async (target, pageNum, pointerId, flush = true) => {
+    await evOn(target, () => window.__annotator.setTool('pen'));
+    await evOn(target, (n) => window.__annotator.scrollToPage(n), pageNum);
+    await sleep(450);
+    await evOn(target, (n) => window.__annotator.waitForRender(n, 15000), pageNum);
+    await sleep(120);
+    const opts = { pageNum, points: pagePoints, pointerId, pointerType: 'mouse' };
+    const draw = await target.webContents.executeJavaScript(
+      `(${pageDrawStroke.toString()})(${JSON.stringify(opts)})`,
+      true
+    );
+    await sleep(60);
+    const counts = await evOn(target, () => ({
+      p1: window.__annotator.getStrokeCount(1),
+      p2: window.__annotator.getStrokeCount(2),
+      p3: window.__annotator.getStrokeCount(3),
+    }));
+    let flushed = null;
+    if (flush) {
+      flushed = await evOn(target, () => window.__annotator.flushAutosave());
+      await sleep(80);
+    }
+    return { draw, counts, flushed };
+  };
+
+  const w2Draw = await drawIn(w2, 1, 701);
+  const w4Draw = await drawIn(w4, 2, 702);
+  await sleep(120);
+  const inkAfterBoth = inkCountsOf(readInk(mwCreated.idA));
+  record(
+    'same PDF in two windows: opening another window leaves the first document untouched',
+    apiNewRes === true &&
+      w1BeforeNew.itemId === mwCreated.idB &&
+      w1AfterNew.itemId === mwCreated.idB &&
+      w1AfterNew.fileName === 'Multi B.pdf' &&
+      w1AfterNew.tool === 'fineliner' &&
+      Math.abs(w1AfterNew.zoom - w1BeforeNew.zoom) < 0.001 &&
+      w1AfterNew.undo === w1BeforeNew.undo,
+    JSON.stringify({ before: w1BeforeNew, after: w1AfterNew })
+  );
+  record(
+    'same PDF in two windows: page 1 ink from one window and page 2 ink from the other both persist in the shared sidecar',
+    w2Draw.draw.strokes === 1 &&
+      w4Draw.draw.strokes === 1 &&
+      w2Draw.counts.p1 === 1 &&
+      w2Draw.counts.p2 === 0 &&
+      w4Draw.counts.p1 === 0 &&
+      w4Draw.counts.p2 === 1 &&
+      w2Draw.flushed === true &&
+      w4Draw.flushed === true &&
+      inkAfterBoth['1'] === 1 &&
+      inkAfterBoth['2'] === 1 &&
+      !inkAfterBoth['3'],
+    JSON.stringify({
+      w2: w2Draw.counts,
+      w4: w4Draw.counts,
+      flushed: [w2Draw.flushed, w4Draw.flushed],
+      ink: inkAfterBoth,
+    })
+  );
+  await closeWin(w2);
+  await closeWin(w4);
+  await ev((id) => window.__annotator.openLibraryItem(id), mwCreated.idA);
+  await waitMs(async () => {
+    const s = await ev(() => window.__annotator.getState());
+    return s.itemId === mwCreated.idA && s.itemRev === 1 && s.pageCount === 3 && !s.loading;
+  }, 15000, 'A reopen in first window');
+  const w1A = await ev(() => ({
+    p1: window.__annotator.getStrokeCount(1),
+    p2: window.__annotator.getStrokeCount(2),
+    p3: window.__annotator.getStrokeCount(3),
+    rev: window.__annotator.getState().itemRev,
+  }));
+  record(
+    'reopening the shared PDF shows editable ink merged from both windows',
+    w1A.p1 === 1 && w1A.p2 === 1 && w1A.p3 === 0 && w1A.rev === 1,
+    JSON.stringify(w1A)
+  );
+
+  // (4) Page-structure revision: a second window rotates page 1; the first
+  // window's stale autosave is refused and its reload picks up the new layout.
+  const beforeW5 = liveWindowIds();
+  await ev((id) => window.__annotator.openLibraryItemInNewWindow(id), mwCreated.idA);
+  const w5 = await newWindowAfter(beforeW5);
+  trackWindow(w5, 'w5');
+  await waitWinReady(w5);
+  await sleep(150);
+  const w5BeforeRot = await evOn(w5, () => {
+    const s = window.__annotator.getState();
+    return { itemId: s.itemId, itemRev: s.itemRev, pageCount: s.pageCount };
+  });
+  const w5Rot = await evOn(w5, async () => {
+    const ok = await window.__annotator.pageAction('rotate-cw');
+    const s = window.__annotator.getState();
+    return { ok, itemRev: s.itemRev, pageCount: s.pageCount };
+  });
+  await sleep(200);
+  const libRevAfterRot = (() => {
+    try {
+      const index = JSON.parse(fs.readFileSync(path.join(ROOT, '.smoke', 'data', 'library.json'), 'utf8'));
+      return (index.items.find((it) => it.id === mwCreated.idA) || {}).rev;
+    } catch (_) {
+      return null;
+    }
+  })();
+  const w5Counts = await evOn(w5, () => ({
+    p1: window.__annotator.getStrokeCount(1),
+    p2: window.__annotator.getStrokeCount(2),
+  }));
+
+  const staleDraw = await drawIn(win, 3, 801, false);
+  const staleFlush = await ev(() => window.__annotator.flushAutosave());
+  await waitMs(() => ev(() => window.__annotator.isConfirmOpen()), 6000, 'stale autosave conflict dialog');
+  await sleep(100);
+  const conflictInfo = await ev(() => {
+    const s = window.__annotator.getState();
+    return {
+      conflict: s.itemConflict,
+      rev: s.itemRev,
+      title: document.querySelector('#confirm-title').textContent,
+      detail: document.querySelector('#confirm-message').textContent,
+      pageCount: s.pageCount,
+    };
+  });
+  const inkAtConflict = inkCountsOf(readInk(mwCreated.idA));
+  const libRevAtConflict = (() => {
+    try {
+      const index = JSON.parse(fs.readFileSync(path.join(ROOT, '.smoke', 'data', 'library.json'), 'utf8'));
+      return (index.items.find((it) => it.id === mwCreated.idA) || {}).rev;
+    } catch (_) {
+      return null;
+    }
+  })();
+  record(
+    'stale window after a page-layout change in another window: autosave is refused, dialog explains, the newer copy keeps rev 2 and has no stale page-3 ink',
+    w5BeforeRot.itemRev === 1 &&
+      w5Rot.ok === true &&
+      w5Rot.itemRev === 2 &&
+      libRevAfterRot === 2 &&
+      w5Counts.p1 === 1 &&
+      w5Counts.p2 === 1 &&
+      staleDraw.counts.p3 === 1 &&
+      staleFlush === false &&
+      conflictInfo.conflict === true &&
+      conflictInfo.rev === 1 &&
+      /changed in another window/i.test(conflictInfo.title) &&
+      /export first/i.test(conflictInfo.detail) &&
+      libRevAtConflict === 2 &&
+      inkAtConflict['1'] === 1 &&
+      inkAtConflict['2'] === 1 &&
+      !inkAtConflict['3'],
+    JSON.stringify({
+      w5BeforeRot,
+      w5Rot,
+      libRevAfterRot,
+      w5Counts,
+      staleDraw: staleDraw.counts,
+      staleFlush,
+      conflictInfo,
+      inkAtConflict,
+      libRevAtConflict,
+    })
+  );
+  await ev(() => window.__annotator.answerConfirm(true));
+  await waitMs(async () => {
+    const s = await ev(() => window.__annotator.getState());
+    return s.itemId === mwCreated.idA && s.itemRev === 2 && s.itemConflict === false && s.pageCount === 3 && !s.loading;
+  }, 20000, 'stale window reload');
+  await sleep(200);
+  const w1Reloaded = await ev(() => ({
+    state: window.__annotator.getState(),
+    p1: window.__annotator.getStrokeCount(1),
+    p2: window.__annotator.getStrokeCount(2),
+    p3: window.__annotator.getStrokeCount(3),
+    confirmOpen: window.__annotator.isConfirmOpen(),
+  }));
+  record(
+    'reloading from the conflict dialog adopts rev 2, keeps both saved pages and discards the stale unsaved page-3 stroke',
+    w1Reloaded.state.itemId === mwCreated.idA &&
+      w1Reloaded.state.itemRev === 2 &&
+      w1Reloaded.state.itemConflict === false &&
+      w1Reloaded.state.dirty === false &&
+      w1Reloaded.p1 === 1 &&
+      w1Reloaded.p2 === 1 &&
+      w1Reloaded.p3 === 0 &&
+      w1Reloaded.confirmOpen === false,
+    JSON.stringify({ state: { itemRev: w1Reloaded.state.itemRev, dirty: w1Reloaded.state.dirty, conflict: w1Reloaded.state.itemConflict }, counts: [w1Reloaded.p1, w1Reloaded.p2, w1Reloaded.p3] })
+  );
+  await closeWin(w5);
+
+  // (5) Closing one window flushes its autosave first and leaves the other
+  // window (and its document) alive.
+  const wClose = global.__axiomTest.createWindow({
+    show: false,
+    smoke: true,
+    guardClose: true,
+    launch: { kind: 'library', id: mwCreated.idB },
+  });
+  trackWindow(wClose, 'wClose');
+  await waitWinReady(wClose);
+  await sleep(150);
+  const closeDraw = await drawIn(wClose, 1, 901, false);
+  const dirtyBeforeClose = await evOn(wClose, () => window.__annotator.getState().dirty);
+  wClose.close();
+  const destroyedImmediately = wClose.isDestroyed();
+  await waitMs(() => wClose.isDestroyed(), 10000, 'guarded close after autosave flush');
+  const inkBAfterClose = inkCountsOf(readInk(mwCreated.idB));
+  const w1AfterClose = await ev(() => ({
+    itemId: window.__annotator.getState().itemId,
+    pageCount: window.__annotator.getState().pageCount,
+  }));
+  record(
+    'closing one window waits for its autosave flush, then closes it without closing or changing the other window',
+    closeDraw.counts.p1 === 1 &&
+      dirtyBeforeClose === true &&
+      destroyedImmediately === false &&
+      inkBAfterClose['1'] === 1 &&
+      w1AfterClose.itemId === mwCreated.idA &&
+      w1AfterClose.pageCount === 3,
+    JSON.stringify({ draw: closeDraw.counts, dirtyBeforeClose, destroyedImmediately, inkB: inkBAfterClose, w1: w1AfterClose })
+  );
+
+  // (6) Empty New Window + shared preferences/library sync.
+  const w6 = global.__axiomTest.createWindow({ show: false, smoke: true });
+  trackWindow(w6, 'w6');
+  await waitWinReady(w6);
+  await sleep(150);
+  const w6Home = await evOn(w6, async () => {
+    const s = window.__annotator.getState();
+    const list = await window.__annotator.getLibrary();
+    return {
+      homeVisible: window.__annotator.getToolbarState().homeVisible,
+      itemId: s.itemId,
+      title: document.title,
+      libraryCount: s.libraryCount,
+      listLen: list.length,
+    };
+  });
+  record(
+    'New Window starts on the home library, shares the library list, and is not tied to any document',
+    w6Home.homeVisible === true &&
+      w6Home.itemId === null &&
+      w6Home.title === 'Axiom' &&
+      w6Home.libraryCount === w6Home.listLen &&
+      w6Home.listLen === mwCreated.countBefore + 2,
+    JSON.stringify(w6Home)
+  );
+
+  const themeBefore = await ev(() => document.body.classList.contains('theme-dark'));
+  await ev(() => document.querySelector('#btn-theme').click());
+  await sleep(280);
+  const themeAfterA = {
+    w1: await ev(() => document.body.classList.contains('theme-dark')),
+    w6: await evOn(w6, () => document.body.classList.contains('theme-dark')),
+  };
+  await evOn(w6, () => document.querySelector('#btn-theme').click());
+  await sleep(280);
+  const themeAfterB = {
+    w1: await ev(() => document.body.classList.contains('theme-dark')),
+    w6: await evOn(w6, () => document.body.classList.contains('theme-dark')),
+  };
+  record(
+    'theme toggles propagate live to the other window (and back) without a reload',
+    themeAfterA.w1 === !themeBefore &&
+      themeAfterA.w6 === !themeBefore &&
+      themeAfterB.w1 === themeBefore &&
+      themeAfterB.w6 === themeBefore,
+    JSON.stringify({ themeBefore, themeAfterA, themeAfterB })
+  );
+
+  const folderRes = await ev(() =>
+    window.api.libraryFolderCreate({ name: 'Multi Window Sync', color: '#003e74', parentId: null })
+  );
+  await sleep(500);
+  const folderSeenInW6 = await evOn(w6, () =>
+    Array.from(document.querySelectorAll('#folder-row .folder-card')).some((el) =>
+      el.textContent.includes('Multi Window Sync')
+    )
+  );
+  let folderDeleted = null;
+  let folderGoneInW6 = false;
+  if (folderRes && folderRes.folder) {
+    await ev((id) => window.api.libraryFolderDelete(id), folderRes.folder.id);
+    await sleep(500);
+    folderGoneInW6 = await evOn(
+      w6,
+      () =>
+        !Array.from(document.querySelectorAll('#folder-row .folder-card')).some((el) =>
+          el.textContent.includes('Multi Window Sync')
+        )
+    );
+    folderDeleted = true;
+  }
+  record(
+    'library changes in one window refresh another window at home (folder appears, then disappears after deletion)',
+    !!folderRes &&
+      !!folderRes.folder &&
+      folderDeleted === true &&
+      folderSeenInW6 === true &&
+      folderGoneInW6 === true,
+    JSON.stringify({ folderRes: folderRes && folderRes.folder ? folderRes.folder.id : folderRes, folderSeenInW6, folderGoneInW6 })
+  );
+  await closeWin(w6);
+
+  // (7) File launch path (File > Open PDF in New Window…): a window created
+  // with a PDF payload boots straight into it and imports it to the library.
+  const beforeFileWin = liveWindowIds();
+  const launchFileBytes = Buffer.from(generatedPdfB64, 'base64');
+  const wFile = global.__axiomTest.createWindow({
+    show: false,
+    smoke: true,
+    launch: { kind: 'file', name: 'Launch File.pdf', path: '', data: new Uint8Array(launchFileBytes) },
+  });
+  trackWindow(wFile, 'wFile');
+  await waitWinReady(wFile);
+  await sleep(200);
+  const fileLaunchState = await evOn(wFile, async () => {
+    const s = window.__annotator.getState();
+    const lib = await window.__annotator.getLibrary();
+    return {
+      itemId: s.itemId,
+      fileName: s.fileName,
+      pageCount: s.pageCount,
+      homeVisible: window.__annotator.getToolbarState().homeVisible,
+      title: document.title,
+      inLibrary: !!s.itemId && lib.some((it) => it.id === s.itemId),
+    };
+  });
+  const wFileCleaned = await evOn(
+    wFile,
+    async (id) => {
+      const ok = await window.__annotator.goHome();
+      const del = id ? await window.api.libraryDelete(id) : null;
+      await new Promise((r) => setTimeout(r, 120));
+      return ok === true && !!del && del.ok === true;
+    },
+    fileLaunchState.itemId
+  );
+  await closeWin(wFile);
+  record(
+    'a window launched with a PDF file opens straight onto it and imports it into the shared library',
+    fileLaunchState.fileName === 'Launch File.pdf' &&
+      fileLaunchState.pageCount === 3 &&
+      fileLaunchState.homeVisible === false &&
+      fileLaunchState.title === 'Launch File.pdf — Axiom' &&
+      fileLaunchState.inLibrary === true &&
+      wFileCleaned === true,
+    JSON.stringify({ fileLaunchState, wFileCleaned })
+  );
+
+  // Cleanup fixtures + verify no extra windows remain.
+  const wentHome = await ev(() => window.__annotator.goHome());
+  await sleep(200);
+  const mwCleanup = await ev(async ({ a, b }) => {
+    const r1 = await window.api.libraryDelete(a);
+    const r2 = await window.api.libraryDelete(b);
+    await window.__annotator.refreshLibrary();
+    await new Promise((r) => setTimeout(r, 180));
+    const lib = await window.__annotator.getLibrary();
+    return {
+      r1,
+      r2,
+      count: lib.length,
+      hasA: lib.some((it) => it.id === a),
+      hasB: lib.some((it) => it.id === b),
+      homeVisible: window.__annotator.getToolbarState().homeVisible,
+    };
+  }, { a: mwCreated.idA, b: mwCreated.idB });
+  await sleep(100);
+  const remainingWindows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length;
+  record(
+    'multi-window fixtures were removed, the first window is back home and no extra windows remain',
+    wentHome === true &&
+      mwCleanup.r1 &&
+      mwCleanup.r1.ok === true &&
+      mwCleanup.r2 &&
+      mwCleanup.r2.ok === true &&
+      mwCleanup.count === mwCreated.countBefore &&
+      mwCleanup.hasA === false &&
+      mwCleanup.hasB === false &&
+      mwCleanup.homeVisible === true &&
+      remainingWindows === 1,
+    JSON.stringify({ wentHome, cleanup: mwCleanup, remainingWindows })
+  );
 
   // 22. Final home screenshot + notebook dialog visual.
   await sleep(250);

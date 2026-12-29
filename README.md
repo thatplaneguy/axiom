@@ -23,8 +23,13 @@ editable, and export a clean flattened PDF only when you ask for one.
   circles (never stretched ellipses) as well as squares, diamonds, triangles
   and stars, with Outline or translucent Shaded fills.
 - **Scribble to erase** — quickly scribble back and forth with the pen or
-  fineliner to erase the touched strokes without switching tools. Handwriting,
-  cursive words, loops and coils are left alone.
+  fineliner to erase the strokes the gesture actually crosses or tightly
+  touches, without switching tools; nearby ink outside the pen path stays.
+  Detection is tuned for fast or rounded zigzags (any angle), tight coils and
+  repeated loops, while leaving handwriting, single letters, signatures,
+  gentle waves, single circled annotations and drawn shapes alone. If nothing
+  is touched, or the gesture looks like writing, it is kept as ordinary ink.
+  Each erase is a single undo step.
 - **Eraser** — adjustable circular eraser that removes whole strokes it touches.
 - **Notebooks** — create notebooks with lined, squared, graph, dotted or
   isometric paper (with spacing options), add pages, and keep scrolling past
@@ -32,6 +37,12 @@ editable, and export a clean flattened PDF only when you ask for one.
 - **Local library** — PDFs you open and notebooks you create are catalogued in
   the Home library with thumbnails, recent order and quick reopen, so you can
   pick up where you left off.
+- **Multiple windows** — open a new library window (`⌘N`), open a PDF straight
+  into one (`⇧⌘O`), or pick **Open in new window** from any library card's `⋯`
+  menu. The same PDF or notebook can be open in several windows: each keeps
+  its own zoom, tool and undo history, ink edits on different pages merge into
+  the shared copy, and a window viewing an older page layout asks before it
+  reloads after pages were changed in another window.
 - **Zoom & fit** — zoom in/out with buttons, trackpad/pinch or shortcuts, Fit
   Width and Fit Page; page rendering is limited to nearby pages and cached
   thumbnails keep navigation responsive on long documents.
@@ -55,6 +66,7 @@ editable, and export a clean flattened PDF only when you ask for one.
 | Fit width / Fit page | `0` or `⌘0` / `⇧⌘0` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Open PDF / Export annotated PDF | `⌘O` / `⌘S` |
+| New window / Open PDF in new window | `⌘N` / `⇧⌘O` |
 | Toggle page thumbnails | `⌘\` |
 | Back to library | `⇧⌘L` |
 | Exit Rotate & Focus or Fullscreen view | `Esc` (closes an open size dropdown first) |
@@ -129,6 +141,11 @@ reclaim the space. The built bundle can be run through the same suite with
 - Opening a PDF copies it into `data/library/`; the original file you picked is
   never modified.
 - Annotations autosave incrementally to the sidecar for changed pages only.
+  When the same library document is open in several windows, edits to
+  different pages are kept; edits to the same page are last-save-wins.
+- Page-structure changes (insert, delete, rotate, reorder, extract, notebook
+  add page) advance the document's revision. Other windows opened on the older
+  layout pause autosave and offer to reload rather than overwrite the change.
 - `Export PDF` writes a new flattened PDF; annotations remain editable in the
   library copy.
 - Deleting a library item only removes Axiom's workspace copy.

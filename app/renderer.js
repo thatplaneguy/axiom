@@ -339,6 +339,9 @@
     exporting: false,
     // Current library entry (PDF or notebook) + notebook metadata.
     item: null,
+    // Set when another window changed this library item's page layout (or
+    // removed it). Autosave pauses and the user chooses reload vs. export.
+    itemConflict: false,
     isNotebook: false,
     library: [],
     sidebarCollapsed: false,
@@ -1412,7 +1415,7 @@
     dirtyDot.hidden = !dirty;
     if (window.api && typeof window.api.setDirty === 'function') window.api.setDirty(dirty, !!state.item);
     if (changed) updateFileInfo();
-    if (dirty && state.item && !state.loading) scheduleAutosave();
+    if (dirty && state.item && !state.loading && !state.itemConflict) scheduleAutosave();
   }
 
   function updateStatusHint() {
@@ -2582,15 +2585,22 @@
 
   // Try to interpret a freehand stroke as a "scribble to erase" gesture.
   // Returns true when ink was erased (and the scribble itself discarded).
+  // Only strokes the gesture actually passed over or tightly touched are
+  // removed — not every stroke inside the gesture's bounding box — so
+  // nearby notes and underlines outside the pen path survive. The corridor
+  // is a constant width on screen (about 4 px plus the two stroke radii).
   function tryScribbleErase(page, scribbleStroke) {
     if (scribbleStroke.tool !== 'pen' && scribbleStroke.tool !== 'fineliner') return false;
     const det = Geometry.detectScribble(scribbleStroke.points, state.zoom);
     if (!det.scribble || !det.bbox) return false;
-    const pad = Math.max(3, Math.min(10, det.diag * 0.14));
+    const zoom = state.zoom || 1;
+    const touch = 4 / zoom;
+    const scribbleHalf = (Number(scribbleStroke.width) || 0) / 2;
     const removed = [];
     for (let i = page.strokes.length - 1; i >= 0; i--) {
       const s = page.strokes[i];
-      if (Geometry.strokeIntersectsRect(s, det.bbox, pad)) removed.push({ index: i, stroke: s });
+      const reach = touch + scribbleHalf + (Number(s.width) || 0) / 2;
+      if (Geometry.strokeIntersectsPath(s, scribbleStroke.points, reach)) removed.push({ index: i, stroke: s });
     }
     // `removed` was collected from the end of the list backwards, so splice in
     // that same (descending) order — removing a stroke never shifts the index
@@ -4234,12 +4244,66 @@
     };
   }
 
+  // Another window changed the page layout (or removed the item). Saving this
+  // window's old page numbers would corrupt the shared copy, so pause autosave
+  // and let the user choose between reloading the saved copy or exporting this
+  // window's version first.
+  let itemConflictPromptOpen = false;
+  async function resolveItemConflict(res) {
+    if (!state.item || state.loading || state.exporting || itemConflictPromptOpen) return false;
+    const itemId = state.item.id;
+    const missing = !!(res && res.missing);
+    state.itemConflict = true;
+    clearTimeout(autosaveTimer);
+    autosaveTimer = 0;
+    itemConflictPromptOpen = true;
+    try {
+      const ok = await confirmDialog({
+        title: missing ? 'This document was removed from your library' : 'This document changed in another window',
+        message: missing
+          ? 'It can no longer be saved back to the library from this window. Export this version first if you want to keep it, then go back to the library.'
+          : 'Its pages or page layout were changed in another window. Reload the saved copy to keep editing here. Reloading discards unsaved changes in this window, so export first if you want to keep them.',
+        confirmLabel: missing ? 'Back to Library' : 'Reload saved copy',
+        cancelLabel: 'Keep this window',
+      });
+      if (!ok) {
+        toast('Autosave paused. Export this version to keep it, or go back to the library and reopen the document.', 'info', 5600);
+        return false;
+      }
+      if (missing) {
+        if (live) finishLive(false);
+        await cleanupDocument();
+        await refreshLibrary();
+        updateStatusHint();
+        return true;
+      }
+      const fresh = await window.api.libraryOpen(itemId);
+      if (!fresh || fresh.error || !fresh.item) {
+        toast(`Could not reload: ${(fresh && fresh.error) || 'unknown error'}`, 'error', 5000);
+        return false;
+      }
+      if (!state.item || state.item.id !== itemId || state.loading || state.exporting) return false;
+      if (live) finishLive(false);
+      await cleanupDocument();
+      const item = fresh.item;
+      const name = item.fileName || `${item.title || 'document'}.pdf`;
+      return await loadPdfBytes(fresh.data, {
+        name,
+        path: '',
+        item,
+        annotations: fresh.annotations || null,
+      });
+    } finally {
+      itemConflictPromptOpen = false;
+    }
+  }
+
   // Every document backed by a library item autosaves its editable strokes
   // into that item's annotation sidecar and refreshes its thumbnail. Saves are
   // incremental (changed pages only) and skipped for the JPEG thumbnail unless
   // page 1 itself changed, so writing long PDFs stays cheap.
   function scheduleAutosave(delay = AUTOSAVE_DELAY) {
-    if (!state.item || !state.pdfDoc) return;
+    if (!state.item || !state.pdfDoc || state.itemConflict) return;
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
       autosaveTimer = 0;
@@ -4261,29 +4325,34 @@
   async function autosaveOnce() {
     if (autosavePromise) return autosavePromise;
     if (!state.item || !state.pdfDoc) return true;
-    if (state.loading || state.exporting || live) return false;
+    if (state.loading || state.exporting || live || state.itemConflict) return false;
     const itemId = state.item.id;
+    const baseRev = Number(state.item.rev) || 1;
     const topAtStart = topUndoAction();
     const structureAtStart = !!state.structureDirty;
     const pagesAtStart = state.numPages;
-    const titleAtStart = state.item.title;
     const batch = buildInkSaveBatch();
     const page1Dirty = batch.saved.some((s) => s.num === 1);
     autosavePromise = (async () => {
       const startedAt = performance.now();
       let ok = false;
+      let conflictRes = null;
       try {
         const thumb = page1Dirty ? await captureDocumentThumb() : null;
         const payload = {
           id: itemId,
           pageCount: pagesAtStart,
-          title: titleAtStart,
+          baseRev,
         };
         if (batch.pageNums.length) payload.inkPatch = batch.patch;
         if (thumb) payload.thumb = thumb;
         const res = await window.api.libraryUpdate(payload);
-        if (res && res.error) throw new Error(res.error);
-        if (state.item && state.item.id === itemId) {
+        if (res && res.conflict) {
+          conflictRes = res;
+          state.itemConflict = true;
+        } else if (res && res.error) {
+          throw new Error(res.error);
+        } else if (state.item && state.item.id === itemId) {
           state.savedTop = topAtStart;
           if (structureAtStart && state.numPages === pagesAtStart) state.structureDirty = false;
           for (const item of batch.saved) {
@@ -4303,13 +4372,14 @@
           autosaveStats.totalSavedPages += batch.pageNums.length;
           syncDirtyUI();
         }
-        ok = true;
+        ok = !conflictRes;
       } catch (err) {
         console.error('Autosave failed', err);
         toast(`Couldn't save changes: ${err && err.message ? err.message : err}`, 'error', 5000);
       } finally {
         autosavePromise = null;
       }
+      if (conflictRes && state.item && state.item.id === itemId) resolveItemConflict(conflictRes);
       return ok;
     })();
     return autosavePromise;
@@ -4320,6 +4390,7 @@
     clearTimeout(autosaveTimer);
     autosaveTimer = 0;
     if (live) finishLive(false);
+    if (state.itemConflict) return false;
     let tries = 0;
     while (state.item && state.pdfDoc) {
       if (autosavePromise) {
@@ -4371,8 +4442,14 @@
           id: itemBefore.id,
           data: newBytes,
           pageCount: newCount,
-          title: itemBefore.title,
+          baseRev: Number(itemBefore.rev) || 1,
         });
+        if (res && res.conflict) {
+          state.loading = false;
+          showLoading(false);
+          resolveItemConflict(res);
+          return false;
+        }
         if (!res || res.error) throw new Error((res && res.error) || 'Could not save the new page.');
         const item = { ...itemBefore, ...(res.item || {}), pageCount: newCount };
         state.loading = false;
@@ -5083,9 +5160,17 @@
           id: itemBefore.id,
           data: newBytes,
           pageCount: newCount,
-          title: itemBefore.title,
+          baseRev: Number(itemBefore.rev) || 1,
           annotations,
         });
+        if (res && res.conflict) {
+          state.loading = false;
+          loadingShown = false;
+          showLoading(false);
+          const conflictErr = new Error('This document changed in another window.');
+          conflictErr.itemConflict = res;
+          throw conflictErr;
+        }
         if (!res || res.error) throw new Error((res && res.error) || 'Could not save the updated pages.');
         nextItem = { ...itemBefore, ...(res.item || {}), pageCount: newCount };
       }
@@ -5106,6 +5191,12 @@
       scrollToPageNumber(target);
       return true;
     } catch (err) {
+      if (err && err.itemConflict) {
+        // The page plan was built against an older layout than the saved copy.
+        // Nothing was written; let the user reload or export this version.
+        resolveItemConflict(err.itemConflict);
+        return false;
+      }
       console.error('Page action failed', err);
       toast(`Could not update pages: ${err && err.message ? err.message : err}`, 'error', 5500);
       return false;
@@ -5352,6 +5443,7 @@
     state.filePath = '';
     state.originalBytes = null;
     state.item = null;
+    state.itemConflict = false;
     state.isNotebook = false;
     const doc = state.pdfDoc;
     state.pdfDoc = null;
@@ -5427,6 +5519,7 @@
       state.filePath = meta.path || '';
       state.numPages = pdfDoc.numPages;
       state.item = meta.item || null;
+      state.itemConflict = false;
       state.isNotebook = !!(meta.item && meta.item.kind === 'notebook');
 
       // Collect page sizes in batches so large documents stay responsive.
@@ -5573,13 +5666,27 @@
     }
   }
 
+  function confirmDiscardConflict(kind) {
+    return confirmDialog({
+      title: 'Discard unsaved changes?',
+      message:
+        kind === 'close'
+          ? 'This document changed in another window, so this window’s changes could not be saved. Closing now will discard them. Export first if you want to keep them.'
+          : 'This document changed in another window, so this window’s changes could not be saved. Continuing will discard them. Export first if you want to keep them.',
+      confirmLabel: kind === 'close' ? 'Discard and Close' : 'Discard & continue',
+      cancelLabel: 'Keep editing',
+    });
+  }
+
   async function confirmDiscardDirty() {
     if (state.loading || state.exporting) return false;
     if (!state.pdfDoc) return true;
     if (state.item) {
-      // Library documents (notebooks and imported PDFs) are autosaved: flush
-      // any pending edits instead of discarding them.
+      // Library documents (notebooks + imported PDFs) autosave, so pending
+      // edits are flushed rather than discarded. If a conflict paused autosave,
+      // the user explicitly chooses whether to discard this window's version.
       if (live) finishLive(false);
+      if (state.itemConflict) return confirmDiscardConflict('continue');
       return flushAutosave();
     }
     if (!state.dirty) return true;
@@ -5652,6 +5759,8 @@
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>';
   const CHECK_SVG =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+  const NEW_WINDOW_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="13" height="14" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v11"/></svg>';
 
   function itemTitleOf(item) {
     return item.title || item.fileName || 'Untitled';
@@ -6072,6 +6181,19 @@
     contextMenu.style.top = `${py}px`;
   }
 
+  let libraryRefreshTimer = 0;
+  function scheduleLibraryRefresh() {
+    // Only home screens show the library grid; never disturb an open document
+    // (or its menus/find bar) because another window changed something.
+    if (document.body.classList.contains('has-document')) return;
+    clearTimeout(libraryRefreshTimer);
+    libraryRefreshTimer = setTimeout(() => {
+      libraryRefreshTimer = 0;
+      if (document.body.classList.contains('has-document') || state.loading || state.exporting) return;
+      refreshLibrary();
+    }, 140);
+  }
+
   async function refreshLibrary() {
     if (!window.api || typeof window.api.libraryList !== 'function') return;
     try {
@@ -6334,6 +6456,17 @@
       menu.setAttribute('role', 'menu');
       menu.hidden = true;
 
+      const openNewBtn = document.createElement('button');
+      openNewBtn.type = 'button';
+      openNewBtn.className = 'menu-item lib-open-new';
+      openNewBtn.setAttribute('role', 'menuitem');
+      openNewBtn.innerHTML = `${NEW_WINDOW_SVG}<span>Open in new window</span>`;
+      openNewBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeLibMenus();
+        openLibraryItemInNewWindow(item.id);
+      });
+
       const renameBtn = document.createElement('button');
       renameBtn.type = 'button';
       renameBtn.className = 'menu-item lib-rename';
@@ -6357,7 +6490,7 @@
         deleteLibraryItem(item);
       });
 
-      menu.append(renameBtn, delBtn);
+      menu.append(openNewBtn, renameBtn, delBtn);
       thumbWrap.appendChild(menu);
       moreBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -6478,6 +6611,23 @@
     }
   }
 
+  // Leaves this window (and its open document) exactly as it is and asks the
+  // main process for a fresh window seeded with the chosen library item.
+  async function openLibraryItemInNewWindow(id) {
+    if (!id || !window.api || typeof window.api.openInNewWindow !== 'function') return false;
+    try {
+      const res = await window.api.openInNewWindow({ libraryId: id });
+      if (res && res.error) {
+        toast(`Could not open a new window: ${res.error}`, 'error', 5000);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      toast(`Could not open a new window: ${err && err.message ? err.message : err}`, 'error', 5000);
+      return false;
+    }
+  }
+
   async function deleteLibraryItem(item) {
     const title = item.title || item.fileName || 'this item';
     const ok = await confirmDialog({
@@ -6511,8 +6661,13 @@
     if (state.item) {
       // Notebooks and imported PDFs autosave into the library: flush pending
       // edits so going back never loses anything and never needs a prompt.
-      const ok = await flushAutosave();
-      if (!ok) return false;
+      if (state.itemConflict) {
+        const ok = await confirmDiscardConflict('continue');
+        if (!ok) return false;
+      } else {
+        const ok = await flushAutosave();
+        if (!ok) return false;
+      }
     } else if (state.dirty) {
       const ok = await confirmDialog({
         title: 'Discard your annotations?',
@@ -6532,6 +6687,11 @@
     try {
       if (state.item) {
         if (live) finishLive(false);
+        if (state.itemConflict) {
+          const discard = await confirmDiscardConflict('close');
+          if (window.api && typeof window.api.closeReady === 'function') window.api.closeReady(!!discard);
+          return;
+        }
         const ok = await flushAutosave();
         if (window.api && typeof window.api.closeReady === 'function') window.api.closeReady(!!ok);
         return;
@@ -7489,6 +7649,13 @@
     if (window.api && typeof window.api.onRequestClose === 'function') {
       window.api.onRequestClose(handleCloseRequest);
     }
+    window.addEventListener('storage', handleStorageSync);
+    window.addEventListener('focus', () => {
+      if (!document.body.classList.contains('has-document')) scheduleLibraryRefresh();
+    });
+    if (window.api && typeof window.api.onLibraryChanged === 'function') {
+      window.api.onLibraryChanged(scheduleLibraryRefresh);
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -7531,6 +7698,54 @@
     } catch (_) {}
     applyTheme(stored === 'dark' ? 'dark' : 'light');
     if (btnTheme) btnTheme.addEventListener('click', toggleTheme);
+  }
+
+  // Shared preferences are stored in localStorage under the common app
+  // origin, so changing one in a window fires a storage event in every other
+  // window. Apply without writing back (that would bounce between windows).
+  function handleStorageSync(e) {
+    if (!e || !e.key) return;
+    if (e.key === THEME_KEY) {
+      applyTheme(e.newValue === 'dark' ? 'dark' : 'light');
+    } else if (e.key === FLOAT_PALETTE_KEY) {
+      loadFloatPalette();
+      syncColorUI();
+    } else if (e.key === HOME_SORT_KEY) {
+      if (!HOME_SORTS.includes(e.newValue)) return;
+      homeSort = e.newValue;
+      if (homeSortSelect) homeSortSelect.value = homeSort;
+      renderLibrary();
+    }
+  }
+
+  // A new window launched onto a document pulls that request once, after its
+  // hooks and DOM are ready. Empty New Window launches return null here.
+  async function consumeLaunchRequest() {
+    if (!window.api || typeof window.api.getLaunchRequest !== 'function') return null;
+    let req = null;
+    try {
+      req = await window.api.getLaunchRequest();
+    } catch (_) {
+      req = null;
+    }
+    if (!req || typeof req !== 'object') return null;
+    if (req.kind === 'library' && req.id) {
+      return openLibraryItem(String(req.id));
+    }
+    if (req.kind === 'file' && req.data) {
+      try {
+        const bytes = toUint8Array(req.data);
+        return await openDiskPdf({ name: req.name || 'document.pdf', path: req.path || '', data: bytes });
+      } catch (err) {
+        console.error('Could not open launched PDF', err);
+        toast(`Could not open PDF: ${err && err.message ? err.message : err}`, 'error', 6000);
+        return false;
+      }
+    }
+    if (req.kind === 'open-dialog') {
+      return openViaDialog();
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------
@@ -7612,6 +7827,8 @@
         shapeKind: state.shapeKind,
         shapeFill: state.shapeFill,
         itemId: state.item ? state.item.id : null,
+        itemRev: state.item ? Number(state.item.rev) || 1 : null,
+        itemConflict: !!state.itemConflict,
         itemKind: state.item ? state.item.kind : null,
         isNotebook: state.isNotebook,
         itemPageCount: state.item ? state.item.pageCount : null,
@@ -7750,6 +7967,7 @@
         }));
       },
       openLibraryItem,
+      openLibraryItemInNewWindow,
       goHome,
       createNotebook,
       addNotebookPage,
@@ -7950,7 +8168,16 @@
       }),
     };
 
+    // A window opened from File > Open in New Window (or a library card) pulls
+    // its starting document before reporting ready. windowReady lets the main
+    // process reveal the window only after that document has loaded.
+    try {
+      await consumeLaunchRequest();
+    } catch (err) {
+      console.error('Launch request failed', err);
+    }
     await refreshLibrary();
+    if (window.api && typeof window.api.windowReady === 'function') window.api.windowReady();
     window.__APP_READY__ = true;
   }
 

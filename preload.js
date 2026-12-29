@@ -11,6 +11,14 @@ contextBridge.exposeInMainWorld('api', {
   closeReady: (ok) => ipcRenderer.send('app:close-ready', !!ok),
   setFullscreen: (flag) => ipcRenderer.invoke('window:set-fullscreen', !!flag),
   isFullscreen: () => ipcRenderer.invoke('window:is-fullscreen'),
+  // Multi-window: open a library item in a fresh window, and let a new window
+  // pull the document it was launched with once its renderer has booted.
+  openInNewWindow: (payload) => ipcRenderer.invoke('window:open-new', payload),
+  getLaunchRequest: () => ipcRenderer.invoke('window:get-launch'),
+  windowReady: () => ipcRenderer.send('window:ready'),
+  onLibraryChanged: (callback) => {
+    ipcRenderer.on('library:changed', (_event, reason) => callback(reason));
+  },
   onRequestClose: (callback) => {
     ipcRenderer.on('app:request-close', () => callback());
   },

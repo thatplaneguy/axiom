@@ -277,27 +277,28 @@
   // arc-length so the test behaves the same for a slow, dense stroke and a
   // very fast scribble that only reports a handful of points.
   //
-  // The path is projected onto 36 axes every 5 degrees around the circle.
-  // Real hand scribbles are almost never aligned to the page axes, and a
-  // coarse 45-degree scan lets a tilted fast zigzag drift out of phase with
-  // every tested axis. On each axis, a turning point is recorded whenever
-  // the pen reverses direction by a fraction of that axis's travel. The
-  // stretch between two turning points is a "leg"; a good leg crosses most
-  // of the axis span. Evaluating every axis against its own span means a
-  // zigzag over a word (short up/down legs, slow drift across the line),
-  // a tilted zigzag and a coil are recognised just like a horizontal
-  // back-and-forth.
+  // The path is projected onto 36 axes every 5 degrees. On each axis, turning
+  // points are found with hysteresis; the stretch between two turning points
+  // is a leg. A "sweep" is a leg that crosses most of that axis's span.
+  // Measuring every axis against its own span makes tilted and diagonal
+  // zigzags work like horizontal ones, and the hysteresis keeps hand jitter
+  // from registering as extra passes.
   //
-  // Plain handwriting has too few full-span legs (letters like M/W), too
-  // low a share of good legs (a fast cursive wave), or loops that advance
-  // as fast as they are wide (cursive e's); single loops (~1.15 turns) fall
-  // short of the loop travel gate. A single gentle wave or arc projected
-  // onto an oblique axis can look like three full-span passes even though the
-  // pen never changes direction sharply. Real zigzags turn at a sharp cusp
-  // (the direction change is concentrated at the corner), while a smooth
-  // wave bends gradually; short zigzags must therefore show a sharp local
-  // turn at their corners. Longer zigzags (4+ full legs) already prove the
-  // back-and-forth intent through repetition.
+  // A scribble has to prove itself:
+  //   - Zigzags need at least three full, straight, well-covered passes. A
+  //     single letter (M, W, N, Z, a crossed t), normal cursive words, smooth
+  //     waves, underlines and signatures fail the coverage, alignment,
+  //     curvature or progress checks below. Corner sharpness separates a real
+  //     reversal from a rounded wave even when an oblique projection makes a
+  //     wave look like three passes. Three-pass gestures must be clearly
+  //     aligned with their sweep axis (N/Z have a diagonal middle leg); short
+  //     four-pass gestures must show reliable average coverage (M/W have
+  //     shortened middle legs).
+  //   - Looped scribbles need repeated full turns: multiple sweeps on both
+  //     page axes, enough path length relative to the box, and a minimum
+  //     on-screen size. One circled annotation (~1.15 turns) is ink. Coils
+  //     (loops that keep advancing) are checked separately for curved,
+  //     overlapping passes so cursive "e" runs stay ink.
   const SCRIBBLE_DIRECTIONS = [];
   for (let angle = 0; angle < 180; angle += 5) {
     const rad = (angle * Math.PI) / 180;
@@ -319,24 +320,34 @@
       if (v > max) max = v;
     }
     const span = max - min;
+    let cminAll = Infinity;
+    let cmaxAll = -Infinity;
+    for (let i = 0; i < n; i++) {
+      if (cross[i] < cminAll) cminAll = cross[i];
+      if (cross[i] > cmaxAll) cmaxAll = cross[i];
+    }
     const res = {
       span,
+      crossSpan: cmaxAll - cminAll,
       spanRatio: diag > 0 ? span / diag : 0,
+      crossRatio: diag > 0 ? (cmaxAll - cminAll) / diag : 0,
       legs: [],
-      goodLegs: [],
+      sweeps: 0,
       goodRatio: 0,
-      avgGood: 0,
-      avgChord: 0,
+      avgCoverage: 0,
       avgStraight: 0,
       avgSwing: 0,
       avgTurnAdvance: 0,
+      avgAlign: 0,
+      minAlign: 1,
       backForwards: 0,
+      avgCuspCos: 1,
+      avgTurnFrac: 0.5,
     };
     if (span < 1) return res;
 
-    // Discover true turning points with a hysteresis relative to the span so
-    // small hand jitter does not register as an extra pass.
-    const hyst = Math.max(2.5, span * 0.2);
+    // Turning points: hysteresis catches intended reversals, ignores pen jitter.
+    const hyst = Math.max(1.5, span * 0.12);
     const turns = [0];
     let dir = 0;
     let ext = proj[0];
@@ -374,8 +385,6 @@
       }
     }
     turns.push(n - 1);
-
-    // Remove duplicate/out-of-order turning indices.
     const tp = [];
     for (const i of turns) {
       if (!tp.length || i > tp[tp.length - 1]) tp.push(i);
@@ -385,13 +394,8 @@
     const prefix = new Array(n);
     prefix[0] = 0;
     for (let i = 1; i < n; i++) prefix[i] = prefix[i - 1] + dist(samples[i - 1], samples[i]);
-    const minLeg = Math.max(1.5, diag * 0.04);
-    const goodMin = Math.max(3, span * 0.62);
-    let goodSum = 0;
-    let goodArcSum = 0;
-    let goodTravelSum = 0;
-    let goodSwingSum = 0;
-    let goodAdvanceSum = 0;
+    const minLeg = Math.max(1.5, diag * 0.03);
+    const sweepList = [];
     for (let k = 1; k < tp.length; k++) {
       const i0 = tp[k - 1];
       const i1 = tp[k];
@@ -401,10 +405,6 @@
       if (chord < minLeg) continue;
       const travel = Math.abs(proj[i1] - proj[i0]);
       const arc = prefix[i1] - prefix[i0];
-      // How far the path swings sideways (along the other axis) during this
-      // leg, and how far that sideways position moved from one turn to the
-      // next. Curved loop passes have a large swing relative to the advance;
-      // the forward progress of cursive loops is comparable to their width.
       let cmin = Infinity;
       let cmax = -Infinity;
       for (let j = i0; j <= i1; j++) {
@@ -412,124 +412,124 @@
         if (c < cmin) cmin = c;
         if (c > cmax) cmax = c;
       }
-      const swing = cmax - cmin;
-      const advance = Math.abs(cross[i1] - cross[i0]);
       const leg = {
         chord,
         arc,
         travel,
-        swing,
-        advance,
+        swing: cmax - cmin,
+        advance: Math.abs(cross[i1] - cross[i0]),
         i0,
         i1,
-        ratio: diag > 0 ? chord / diag : 0,
+        coverage: travel / span,
+        straight: arc > 0 ? chord / arc : 0,
+        align: chord > 0 ? travel / chord : 0,
       };
       res.legs.push(leg);
-      res.backForwards += travel / span;
-      if (chord >= goodMin && travel >= span * 0.55) {
-        res.goodLegs.push(leg);
-        goodSum += chord;
-        goodArcSum += arc;
-        goodTravelSum += travel;
-        goodSwingSum += swing;
-        goodAdvanceSum += advance;
+      res.backForwards += leg.coverage;
+      // A sweep covers most of the oscillation range (endpoints can wobble a bit).
+      if (leg.coverage >= 0.55 && chord >= diag * 0.04) {
+        res.sweeps++;
+        sweepList.push(leg);
       }
     }
-    res.goodRatio = res.legs.length ? res.goodLegs.length / res.legs.length : 0;
-    // Fraction of the oscillation span covered by good legs (1.0 = every pass
-    // runs from one extreme to the other).
-    res.avgGood = res.goodLegs.length ? goodTravelSum / res.goodLegs.length / span : 0;
-    res.avgChord = res.goodLegs.length ? goodSum / res.goodLegs.length / span : 0;
-    // Straightness of the good legs: near 1 for straight zigzag passes, ~0.6
-    // for the curved halves of a circular loop.
-    res.avgStraight = goodArcSum > 0 ? goodSum / goodArcSum : 0;
-    res.avgSwing = res.goodLegs.length ? goodSwingSum / res.goodLegs.length / span : 0;
-    res.avgTurnAdvance = res.goodLegs.length ? goodAdvanceSum / res.goodLegs.length : 0;
-    // Sharpness of the corner at each turn shared by consecutive good legs:
-    // the cosine of the direction change over a short arc on both sides of
-    // the turn. A zigzag cusp has a small or negative cosine (≈0 for a 90°
-    // corner, negative for a sharper reversal); a smooth wave bends only a
-    // few degrees over that arc (cosine close to 1). The sharpest local turn
-    // is taken in a small window around the detected turning point so vertex
-    // quantisation and tiny hand jitter do not smear the corner.
+    res.goodRatio = res.legs.length ? res.sweeps / res.legs.length : 0;
+    if (sweepList.length) {
+      let cov = 0;
+      let chordSum = 0;
+      let arcSum = 0;
+      let swingSum = 0;
+      let advSum = 0;
+      let alignSum = 0;
+      let alignMin = 1;
+      for (const l of sweepList) {
+        cov += l.coverage;
+        chordSum += l.chord;
+        arcSum += l.arc;
+        swingSum += l.swing;
+        advSum += l.advance;
+        alignSum += l.align;
+        if (l.align < alignMin) alignMin = l.align;
+      }
+      res.avgCoverage = cov / sweepList.length;
+      res.avgStraight = arcSum > 0 ? chordSum / arcSum : 0;
+      res.avgSwing = swingSum / sweepList.length / span;
+      res.avgTurnAdvance = advSum / sweepList.length;
+      res.avgAlign = alignSum / sweepList.length;
+      res.minAlign = alignMin;
+    }
+
+    // Sharpness of the corners shared by consecutive sweeps. A real zigzag
+    // reverses direction in a tiny arc around the turning point; a rounded
+    // hump / smooth wave spreads the same direction change over a large part
+    // of each leg. Both metrics are measured on the resampled path.
     let cuspSum = 0;
     let cuspPairs = 0;
+    let fracSum = 0;
+    let fracPairs = 0;
     const avgStep = prefix[n - 1] / Math.max(1, n - 1);
     const search = Math.max(2, Math.ceil(hyst / Math.max(0.5, avgStep)));
     const cuspWin = Math.max(2, Math.round(Math.max(2.5, n * 0.025)));
-    for (let k = 1; k < res.goodLegs.length; k++) {
-      const a = res.goodLegs[k - 1];
-      const b = res.goodLegs[k];
+    for (let k = 1; k < sweepList.length; k++) {
+      const a = sweepList[k - 1];
+      const b = sweepList[k];
       if (a.i1 !== b.i0) continue;
       const ti = a.i1;
       const lo = Math.max(a.i0 + cuspWin, ti - search);
       const hi = Math.min(b.i1 - cuspWin, ti + search);
-      if (hi < lo) continue;
-      let minCos = 1;
-      for (let c = lo; c <= hi; c++) {
-        const before = samples[c - cuspWin];
-        const at = samples[c];
-        const after = samples[c + cuspWin];
-        const ax = at.x - before.x;
-        const ay = at.y - before.y;
-        const bx = after.x - at.x;
-        const by = after.y - at.y;
+      if (hi >= lo) {
+        let minCos = 1;
+        for (let c = lo; c <= hi; c++) {
+          const before = samples[c - cuspWin];
+          const at = samples[c];
+          const after = samples[c + cuspWin];
+          const ax = at.x - before.x;
+          const ay = at.y - before.y;
+          const bx = after.x - at.x;
+          const by = after.y - at.y;
+          const al = Math.hypot(ax, ay);
+          const bl = Math.hypot(bx, by);
+          if (al < 1e-6 || bl < 1e-6) continue;
+          const cos = (ax * bx + ay * by) / (al * bl);
+          if (cos < minCos) minCos = cos;
+        }
+        cuspSum += minCos;
+        cuspPairs++;
+      }
+      const minLen = Math.min(ti - a.i0, b.i1 - ti);
+      if (minLen >= 4) {
+        const ax = samples[ti].x - samples[a.i0].x;
+        const ay = samples[ti].y - samples[a.i0].y;
+        const bx = samples[b.i1].x - samples[ti].x;
+        const by = samples[b.i1].y - samples[ti].y;
         const al = Math.hypot(ax, ay);
         const bl = Math.hypot(bx, by);
-        if (al < 1e-6 || bl < 1e-6) continue;
-        const cos = (ax * bx + ay * by) / (al * bl);
-        if (cos < minCos) minCos = cos;
-      }
-      cuspSum += minCos;
-      cuspPairs++;
-    }
-    res.avgCuspCos = cuspPairs ? cuspSum / cuspPairs : 1;
-    // How concentrated each corner is: the smallest symmetric window around
-    // the turn, as a fraction of the shorter neighbouring good leg, within
-    // which half of the total leg-to-leg direction change has already
-    // happened. A real zigzag corner turns over a tiny fraction (≈0.02-0.06
-    // of the leg); the rounded top of a handwriting hump or a smooth wave
-    // spreads the turn over 0.14 or more of the neighbouring leg.
-    let turnFracSum = 0;
-    let turnFracPairs = 0;
-    for (let k = 1; k < res.goodLegs.length; k++) {
-      const a = res.goodLegs[k - 1];
-      const b = res.goodLegs[k];
-      if (a.i1 !== b.i0) continue;
-      const ti = a.i1;
-      const minLeg = Math.min(ti - a.i0, b.i1 - ti);
-      if (minLeg < 4) continue;
-      const ax = samples[ti].x - samples[a.i0].x;
-      const ay = samples[ti].y - samples[a.i0].y;
-      const bx = samples[b.i1].x - samples[ti].x;
-      const by = samples[b.i1].y - samples[ti].y;
-      const al = Math.hypot(ax, ay);
-      const bl = Math.hypot(bx, by);
-      if (al < 1e-6 || bl < 1e-6) continue;
-      const cosTotal = clamp((ax * bx + ay * by) / (al * bl), -1, 1);
-      const total = Math.acos(cosTotal);
-      if (total < 0.3) continue;
-      const cosHalf = Math.cos(total * 0.5);
-      const maxW = Math.max(1, Math.floor(minLeg * 0.5));
-      let half = maxW;
-      for (let w = 1; w <= maxW; w++) {
-        const ux = samples[ti].x - samples[ti - w].x;
-        const uy = samples[ti].y - samples[ti - w].y;
-        const vx = samples[ti + w].x - samples[ti].x;
-        const vy = samples[ti + w].y - samples[ti].y;
-        const ul = Math.hypot(ux, uy);
-        const vl = Math.hypot(vx, vy);
-        if (ul < 1e-6 || vl < 1e-6) continue;
-        const cosLocal = (ux * vx + uy * vy) / (ul * vl);
-        if (cosLocal <= cosHalf) {
-          half = w;
-          break;
+        if (al > 1e-6 && bl > 1e-6) {
+          const total = Math.acos(clamp((ax * bx + ay * by) / (al * bl), -1, 1));
+          if (total >= 0.3) {
+            const cosHalf = Math.cos(total * 0.5);
+            const maxW = Math.max(1, Math.floor(minLen * 0.5));
+            let half = maxW;
+            for (let w = 1; w <= maxW; w++) {
+              const ux = samples[ti].x - samples[ti - w].x;
+              const uy = samples[ti].y - samples[ti - w].y;
+              const vx = samples[ti + w].x - samples[ti].x;
+              const vy = samples[ti + w].y - samples[ti].y;
+              const ul = Math.hypot(ux, uy);
+              const vl = Math.hypot(vx, vy);
+              if (ul < 1e-6 || vl < 1e-6) continue;
+              if ((ux * vx + uy * vy) / (ul * vl) <= cosHalf) {
+                half = w;
+                break;
+              }
+            }
+            fracSum += half / minLen;
+            fracPairs++;
+          }
         }
       }
-      turnFracSum += half / minLeg;
-      turnFracPairs++;
     }
-    res.avgTurnFrac = turnFracPairs ? turnFracSum / turnFracPairs : 0.5;
+    res.avgCuspCos = cuspPairs ? cuspSum / cuspPairs : 1;
+    res.avgTurnFrac = fracPairs ? fracSum / fracPairs : 0.5;
     return res;
   }
 
@@ -545,6 +545,17 @@
       avgSweepRatio: 0,
       density: 0,
       straightness: 0,
+      spanRatio: 0,
+      backForwards: 0,
+      goodRatio: 0,
+      avgCuspCos: 1,
+      avgTurnFrac: 0.5,
+      avgAlign: 0,
+      minAlign: 0,
+      crossRatio: 0,
+      rawCount: 0,
+      kind: 'none',
+      axis: '0',
     };
     if (!points || points.length < 4) return out;
     const bb = bboxOf(points);
@@ -554,14 +565,16 @@
     out.diag = diag;
     out.bbox = bb;
     out.ratio = diag > 0 ? len / diag : 0;
+    out.density = out.ratio;
+    out.rawCount = points.length;
     // Minimum visual size (screen pixels at the current zoom, default 1:1)
     // keeps tiny marks or single dots from being read as scribbles.
     const viewScale = isFinite(scale) && scale > 0 ? scale : 1;
-    if (diag <= 0 || len * viewScale < 72 || diag * viewScale < 24) return out;
+    if (diag <= 0 || len * viewScale < 64 || diag * viewScale < 20) return out;
 
-    // Uniform arc-length resample: makes fast, sparse input behave like slow,
-    // dense input. ~2 page units per sample is plenty to resolve every turn.
-    const steps = Math.max(24, Math.min(260, Math.round(len / 2)));
+    // Uniform arc-length resampling: makes fast, sparse input behave like
+    // slow, dense input. ~1.5 page units per sample resolves every turn.
+    const steps = Math.max(24, Math.min(420, Math.round(len / 1.5)));
     const step = len / steps;
     const samples = [{ x: points[0].x, y: points[0].y }];
     let idx = 1;
@@ -592,101 +605,106 @@
     const yStats = stats[SCRIBBLE_DIRECTIONS.findIndex((d) => d.name === '90')];
     const density = len / diag;
 
-    // Straight back-and-forth passes along any axis. Three good legs = two
-    // reversals (e.g. left→right→left→right); a fast 2.5-pass scribble ending
-    // mid-stroke keeps two good legs plus the partial leg. The high
-    // good-leg share keeps letters like M/W (two long outer legs with short
-    // inner V's) and figure-eights/digits with only a couple of big sweeps
-    // from counting as zigzags, while a long cursive wave fails the average
-    // sweep/straightness checks.
-    const straightRule = (s) => {
-      if (s.goodLegs.length < 2) return false;
-      if (s.avgGood < 0.8 || s.avgStraight < 0.88 || s.backForwards < 2.35) return false;
-      // A tiny wave (a couple of letter humps at normal zoom) is never an
-      // intentional crossing-out gesture.
-      if (s.span * viewScale < 20) return false;
-      // With fewer full legs, require sharp corners (turn of roughly 63° or
-      // more): a single smooth wave projected onto an oblique axis also
-      // produces full-span legs, but bends gradually. This cosine test alone
-      // is fooled by steep waves, hence the length-relative corner check
-      // below.
-      if (s.goodLegs.length < 4 && s.avgCuspCos > 0.45) return false;
-      // Reject rounded humps and smooth waves at any leg count: a zigzag
-      // corner concentrates its turn into a tiny fraction of the leg. Loopy
-      // cursive letters whose turns are sharp still fail the straightness
-      // check (their "legs" are the curved sides of letters, not passes).
-      if (s.avgTurnFrac > 0.16) return false;
-      if (s.avgTurnFrac > 0.035 && s.avgStraight < 0.98) return false;
-      if (s.goodRatio < 0.64) return false;
-      if (s.goodLegs.length >= 3) return true;
-      return s.legs.length >= 3 && s.span * viewScale >= 24;
+    const zigRule = (s) => {
+      if (s.sweeps < 3) return false;
+      if (s.spanRatio < 0.22) return false;
+      if (s.span * viewScale < 18) return false;
+      if (s.backForwards < 2.4) return false;
+      if (s.avgCoverage < 0.68) return false;
+      if (s.goodRatio < 0.78) return false;
+      if (density < 1.4) return false;
+      // A stroke that oscillates across a narrow axis while advancing far
+      // along the other axis is a wave (cursive u/m/e runs), not a crossing-
+      // out scribble. Sharp, high-coverage V passes still qualify.
+      if (s.crossSpan > s.span * 1.4 && s.avgCoverage < 0.88) return false;
+      // Long runs of short same-shaped humps (cursive u/m with 7+ cycles)
+      // are writing, not crossing-out.
+      if (s.sweeps >= 7 && s.crossSpan > s.span * 2) return false;
+      // Smooth waves bend gradually over a large part of the leg.
+      if (s.avgTurnFrac > 0.2) return false;
+      if (s.avgTurnFrac > 0.12 && s.avgStraight < 0.96) return false;
+      if (s.avgCuspCos > 0.72) return false;
+      if (s.avgCuspCos > 0.35 && s.avgStraight < 0.94) return false;
+      if (s.sweeps === 3) {
+        // Three passes can be a single letter (N, Z, a crossed t). Every pass
+        // must run along the same oscillation axis, and the shape must be
+        // convincingly straight / complete.
+        if (s.minAlign < 0.95 && s.span < s.crossSpan * 1.5) return false;
+        if (s.avgStraight >= 0.86) return true;
+        return s.backForwards >= 2.8 && s.avgStraight >= 0.8 && s.goodRatio >= 0.9 && density >= 3.0;
+      }
+      // M / W and similarly compact four-pass letter strokes cross a squarish
+      // box with visibly shorter average coverage than a real zigzag.
+      if (s.sweeps <= 4 && s.avgCoverage < 0.9 && s.span < s.crossSpan * 1.3) return false;
+      if (s.sweeps <= 4 && s.avgAlign < 0.93) return false;
+      const strong = s.avgStraight >= 0.86;
+      const forgiving = s.goodRatio >= 0.9 && s.avgStraight >= 0.78;
+      return strong || forgiving;
     };
-    // Repeated loops / figure-eights: curved passes on BOTH page axes (the path
-    // keeps orbiting instead of advancing in a wavy line) and enough total
-    // travel. One circled annotation (~1.15 turns) has too little travel; a
-    // progressing coil or cursive "eeee" is rejected here because the travel
-    // axis never reverses across its span, and is handled by coilRule instead
-    // only when its loops actually overlap.
     const loopRule = () => {
+      if (Math.max(bb.w, bb.h) * viewScale < 52) return false;
       if (density < 3.0) return false;
-      if (xStats.goodLegs.length < 2 || yStats.goodLegs.length < 2) return false;
-      const loopOk = (s) =>
-        s.goodLegs.length >= 2 &&
-        s.avgGood >= 0.72 &&
-        s.backForwards >= 2.6 &&
-        s.spanRatio >= 0.45 &&
-        // Most full-span passes of a real looped scribble are good legs; in
-        // cursive words a couple of long ascender/descender strokes can
-        // reach both extremes while the rest of the letters stay small.
-        s.goodRatio >= 0.25;
-      return loopOk(xStats) || loopOk(yStats);
+      // Loops are curved passes. A closed polygon (box, star) has straight
+      // full-span legs and is a drawn shape, not a looped scribble.
+      if (xStats.avgStraight > 0.94 || yStats.avgStraight > 0.94) return false;
+      if (xStats.spanRatio < 0.3 && yStats.spanRatio < 0.3) return false;
+      if (xStats.sweeps < 2 || yStats.sweeps < 2) return false;
+      const ok = (q) =>
+        q.sweeps >= 2 &&
+        q.avgCoverage >= 0.72 &&
+        q.backForwards >= 2.6 &&
+        q.spanRatio >= 0.45 &&
+        q.goodRatio >= 0.25;
+      return ok(xStats) && ok(yStats);
     };
-    // Overlapping coils / cursive "e" scribbles: the pen loops round and round
-    // while crawling along. Curved legs (straightness well below a zigzag)
-    // that keep crossing the full span, where each pass swings far sideways
-    // compared with how far it advances along the other axis. Cursive e's
-    // advance roughly one loop-width per loop, so their swing is about the
-    // same as their advance and they stay ink; a coil's swing is clearly
-    // larger than its advance, so its loops pile up over the same patch.
     const coilRule = (s) => {
-      if (s.goodLegs.length < 3) return false;
-      if (s.avgGood < 0.85 || s.avgStraight < 0.3 || s.avgStraight > 0.72) return false;
+      if (Math.max(bb.w, bb.h) * viewScale < 52) return false;
+      if (s.sweeps < 3) return false;
+      if (s.spanRatio < 0.3) return false;
+      if (s.avgCoverage < 0.85 || s.avgStraight < 0.3 || s.avgStraight > 0.75) return false;
       if (s.backForwards < 3.2 || s.goodRatio < 0.64) return false;
       if (density < 2.3) return false;
-      // A coil swings sideways across a good part of the oscillation span
-      // between passes; cursive looped letters keep to a narrow band.
+      // Coils orbit smoothly; a star / polygon bounces off sharp straight
+      // corners and must not be mistaken for one.
+      if (s.avgCuspCos < 0.15) return false;
       if (s.avgSwing < 0.5) return false;
       const swing = s.avgSwing * s.span;
       const overlap = swing / Math.max(s.avgTurnAdvance, s.span * 0.02);
       return overlap >= 1.35;
     };
 
-    const straightHits = stats.filter(straightRule);
-    const loop = !straightHits.length && loopRule();
-    const coilHits = straightHits.length || loop ? [] : stats.filter(coilRule);
-    const scribble = straightHits.length > 0 || loop || coilHits.length > 0;
+    const zigHits = stats.filter(zigRule);
+    const loop = !zigHits.length && loopRule();
+    const coilHits = zigHits.length ? [] : stats.filter(coilRule);
+    const netDisp = diag > 0 ? dist(points[0], points[points.length - 1]) / diag : 0;
+    // Progressing coils (loops that keep walking across the page) are labelled
+    // separately from loops drawn around one fixed spot.
+    const useCoil = !zigHits.length && coilHits.length > 0 && (!loop || netDisp >= 0.3);
+    out.scribble = zigHits.length > 0 || loop || useCoil;
 
-    const score = (s) => s.goodLegs.length * s.avgGood + s.backForwards * 0.01;
+    const score = (s) => s.sweeps * s.avgCoverage + s.backForwards * 0.01;
     let best = stats[0];
-    if (straightHits.length) best = straightHits.slice().sort((a, b) => score(b) - score(a))[0];
-    else if (loop) best = score(yStats) > score(xStats) ? yStats : xStats;
-    else if (coilHits.length) best = coilHits.slice().sort((a, b) => score(b) - score(a))[0];
-    else best = score(yStats) > score(xStats) ? yStats : xStats;
+    if (zigHits.length) best = zigHits.slice().sort((a, b) => score(b) - score(a))[0];
+    else if (useCoil) best = coilHits.slice().sort((a, b) => score(b) - score(a))[0];
+    else if (score(yStats) > score(xStats)) best = yStats;
+    else best = xStats;
 
     out.reversals = Math.max(0, best.legs.length - 1);
-    out.longSweeps = best.goodLegs.length;
-    out.avgSweepRatio = best.avgGood;
+    out.longSweeps = best.sweeps;
+    out.avgSweepRatio = best.avgCoverage;
     out.spanRatio = best.spanRatio;
     out.backForwards = best.backForwards;
     out.straightness = best.avgStraight;
+    out.goodRatio = best.goodRatio;
     out.density = density;
     out.axis = best.name;
-    out.goodRatio = best.goodRatio;
     out.avgCuspCos = best.avgCuspCos;
     out.avgTurnFrac = best.avgTurnFrac;
+    out.avgAlign = best.avgAlign;
+    out.minAlign = best.minAlign;
+    out.crossRatio = best.crossRatio;
     out.legs = [xStats.legs.length, yStats.legs.length];
-    out.kind = straightHits.length ? 'zigzag' : loop ? 'loops' : coilHits.length ? 'coil' : 'none';
-    out.scribble = scribble;
+    out.kind = zigHits.length ? 'zigzag' : useCoil ? 'coil' : loop ? 'loops' : 'none';
     return out;
   }
 
@@ -735,6 +753,87 @@
       if (clipSegment(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, minX, minY, maxX, maxY)) return true;
     }
     return false;
+  }
+
+  // Does a stroke (any tool) come within `radius` of the polyline `path`?
+  // Used by scribble-to-erase so only ink the gesture actually passed over
+  // (or tightly touched) is removed, rather than everything in its bounding
+  // box. Straight segments between sparse pointer samples are tested as
+  // segments, so a fast diagonal scribble still crosses ink accurately.
+  function strokeIntersectsPath(stroke, path, radius) {
+    if (!stroke || !path || !path.length) return false;
+    const r = Math.max(0, radius || 0);
+    const r2 = r * r;
+
+    function orient(ax, ay, bx, by, cx, cy) {
+      return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    }
+    function segSegWithin(ax, ay, bx, by, cx, cy, dx, dy) {
+      // Cheap bounding-box gap reject first.
+      const gapX = Math.max(0, Math.max(Math.min(ax, bx), Math.min(cx, dx)) - Math.min(Math.max(ax, bx), Math.max(cx, dx)));
+      const gapY = Math.max(0, Math.max(Math.min(ay, by), Math.min(cy, dy)) - Math.min(Math.max(ay, by), Math.max(cy, dy)));
+      if (gapX * gapX + gapY * gapY > r2) return false;
+      const o1 = orient(ax, ay, bx, by, cx, cy);
+      const o2 = orient(ax, ay, bx, by, dx, dy);
+      const o3 = orient(cx, cy, dx, dy, ax, ay);
+      const o4 = orient(cx, cy, dx, dy, bx, by);
+      if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) return true;
+      if (distToSegmentSq(ax, ay, cx, cy, dx, dy) <= r2) return true;
+      if (distToSegmentSq(bx, by, cx, cy, dx, dy) <= r2) return true;
+      if (distToSegmentSq(cx, cy, ax, ay, bx, by) <= r2) return true;
+      return distToSegmentSq(dx, dy, ax, ay, bx, by) <= r2;
+    }
+    function pointDistSq(px, py) {
+      let best = Infinity;
+      if (path.length === 1) return distSq(px, py, path[0].x, path[0].y);
+      for (let i = 1; i < path.length; i++) {
+        const d = distToSegmentSq(px, py, path[i - 1].x, path[i - 1].y, path[i].x, path[i].y);
+        if (d < best) best = d;
+        if (best <= r2) return best;
+      }
+      return best;
+    }
+    function segmentDistSq(ax, ay, bx, by) {
+      if (path.length === 1) return distToSegmentSq(path[0].x, path[0].y, ax, ay, bx, by);
+      for (let i = 1; i < path.length; i++) {
+        if (segSegWithin(ax, ay, bx, by, path[i - 1].x, path[i - 1].y, path[i].x, path[i].y)) return 0;
+      }
+      return Infinity;
+    }
+    function pathWithinPath(pts, closed) {
+      if (!pts || !pts.length) return false;
+      if (pts.length === 1) return pointDistSq(pts[0].x, pts[0].y) <= r2;
+      const n = closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < n; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        if (segmentDistSq(a.x, a.y, b.x, b.y) === 0) return true;
+      }
+      return false;
+    }
+    function pathHitsPolygon(poly) {
+      if (!poly || poly.length < 3) return false;
+      // A scribble point inside a filled shape erases the shape.
+      for (const p of path) {
+        if (pointInPolygon(p, poly)) return true;
+      }
+      return pathWithinPath(poly, true);
+    }
+
+    if (stroke.tool === 'shape') {
+      for (const lp of stroke.linePaths || []) {
+        if (pathWithinPath(lp.points, lp.closed)) return true;
+      }
+      if (stroke.fill) {
+        for (const poly of stroke.fillPaths || []) {
+          if (pathHitsPolygon(poly)) return true;
+        }
+      }
+      return false;
+    }
+
+    const pts = stroke.points || [];
+    return pathWithinPath(pts, false);
   }
 
   // Builds a single closed outline polygon around a variable-width stroke
@@ -1469,6 +1568,7 @@
     pointInPolygon,
     detectScribble,
     strokeIntersectsRect,
+    strokeIntersectsPath,
     buildRibbonOutline,
     recognizeShape,
     PAPER_SPECS,

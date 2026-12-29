@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, protocol, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, Menu, screen } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -165,6 +165,10 @@ function readLibrary() {
     if (!item.folderId || !folderIds.has(item.folderId)) item.folderId = null;
     if (!item.createdAt) item.createdAt = item.lastOpenedAt || Date.now();
     if (!item.lastOpenedAt) item.lastOpenedAt = item.createdAt;
+    // Monotonic page-structure revision. Windows remember the revision they
+    // loaded so edits made against an outdated layout can never overwrite a
+    // document whose pages changed in another window.
+    if (!Number.isInteger(item.rev) || item.rev < 1) item.rev = 1;
   }
   return libraryCache;
 }
@@ -201,6 +205,19 @@ function writeLibrary() {
   const tmp = `${LIB_INDEX}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(lib, null, 2));
   fs.renameSync(tmp, LIB_INDEX);
+}
+
+// Home screens in other windows refresh when the shared library changes
+// (imports, renames, folders, page structure). Ink-only autosaves are
+// deliberately quiet so a background window never disturbs a menu or card
+// the user is interacting with.
+function notifyLibraryChanged(reason) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send('library:changed', reason || 'update');
+    } catch (_) {}
+  }
 }
 
 function validId(id) {
@@ -342,6 +359,7 @@ function registerLibraryIpc() {
       };
       lib.folders.push(folder);
       writeLibrary();
+      notifyLibraryChanged('folders');
       return { folder: { ...folder } };
     } catch (err) {
       return { error: err.message || String(err) };
@@ -373,6 +391,7 @@ function registerLibraryIpc() {
         folder.parentId = nextParent;
       }
       writeLibrary();
+      notifyLibraryChanged('folders');
       return { folder: { ...folder } };
     } catch (err) {
       return { error: err.message || String(err) };
@@ -389,6 +408,7 @@ function registerLibraryIpc() {
         if (removed.has(item.folderId)) item.folderId = null;
       }
       writeLibrary();
+      notifyLibraryChanged('folders');
       return { ok: true };
     } catch (err) {
       return { error: err.message || String(err) };
@@ -406,6 +426,7 @@ function registerLibraryIpc() {
       if (folderId && !lib.folders.some((f) => f.id === folderId)) return { error: 'That folder no longer exists.' };
       item.folderId = folderId;
       writeLibrary();
+      notifyLibraryChanged('folders');
       return { item: { ...item } };
     } catch (err) {
       return { error: err.message || String(err) };
@@ -468,10 +489,12 @@ function registerLibraryIpc() {
         folderId: requestedFolder || (existing ? existing.folderId || null : null),
         createdAt: existing ? existing.createdAt || now : now,
         lastOpenedAt: now,
+        rev: 1,
       };
       lib.items = lib.items.filter((it) => it.id !== id);
       lib.items.unshift(item);
       writeLibrary();
+      notifyLibraryChanged('items');
       return { item: withThumb(item), reused: !!existing };
     } catch (err) {
       return { error: err.message || String(err) };
@@ -552,61 +575,80 @@ function registerLibraryIpc() {
   });
 
   ipcMain.handle('library:update', async (_event, payload) => {
+    const p = payload || {};
+    if (!validId(p.id)) return { error: 'Unknown item.' };
+    const id = p.id;
+    const buf = toBuffer(p.data);
+    const thumbBuf = decodeDataUrl(p.thumb);
+    const hasBaseBytes = !!(buf && buf.length);
+    const replacesAnnotations = !!(p.annotations && typeof p.annotations === 'object') || !!p.clearAnnotations;
+    // Page layout / full annotation replacement needs a matching revision.
+    // Ink-only patches merge page by page, so annotation edits from several
+    // windows can coexist as long as they are looking at the same page layout.
+    const structural = hasBaseBytes || replacesAnnotations;
+    const hasBaseRev = p.baseRev !== undefined && p.baseRev !== null && p.baseRev !== '';
+    const baseRev = hasBaseRev ? Number(p.baseRev) : null;
     try {
-      const p = payload || {};
-      if (!validId(p.id)) return { error: 'Unknown item.' };
-      const lib = readLibrary();
-      const item = lib.items.find((it) => it.id === p.id);
-      if (!item) return { error: 'That item is no longer in your library.' };
-      const id = p.id;
-      const buf = toBuffer(p.data);
-      const thumbBuf = decodeDataUrl(p.thumb);
+      const result = await enqueueItemWrite(id, async () => {
+        const lib = readLibrary();
+        const item = lib.items.find((it) => it.id === id);
+        if (!item) {
+          if (hasBaseRev) return { conflict: true, missing: true, error: 'This item was removed from your library.' };
+          return { error: 'That item is no longer in your library.' };
+        }
+        const currentRev = Number(item.rev) || 1;
+        if (structural && !hasBaseRev) return { error: 'Missing document revision.' };
+        if (hasBaseRev && baseRev !== currentRev) {
+          return { conflict: true, error: 'This document changed in another window.', item: { ...item }, rev: currentRev };
+        }
 
-      let annotationsChanged = false;
-      let nextAnnotations = null;
-      if (p.annotations && typeof p.annotations === 'object') {
-        const strokes = p.annotations.strokes && typeof p.annotations.strokes === 'object' ? p.annotations.strokes : {};
-        nextAnnotations = Object.keys(strokes).length ? { version: 1, strokes } : null;
-        annotationsChanged = true;
-      } else if (p.clearAnnotations) {
-        nextAnnotations = null;
-        annotationsChanged = true;
-      } else if (p.inkPatch && typeof p.inkPatch === 'object') {
-        nextAnnotations = applyInkPatch(id, p.inkPatch);
-        annotationsChanged = true;
-      }
+        let annotationsChanged = false;
+        let nextAnnotations = null;
+        if (replacesAnnotations) {
+          if (p.annotations) {
+            const strokes = p.annotations.strokes && typeof p.annotations.strokes === 'object' ? p.annotations.strokes : {};
+            nextAnnotations = Object.keys(strokes).length ? { version: 1, strokes } : null;
+          }
+          annotationsChanged = true;
+        } else if (p.inkPatch && typeof p.inkPatch === 'object') {
+          nextAnnotations = applyInkPatch(id, p.inkPatch);
+          annotationsChanged = true;
+        }
 
-      let metadataChanged = false;
-      if (typeof p.pageCount === 'number' && p.pageCount > 0 && item.pageCount !== p.pageCount) {
-        item.pageCount = p.pageCount;
-        metadataChanged = true;
-      }
-      if (typeof p.title === 'string' && p.title.trim()) {
-        const nextTitle = p.title.trim().slice(0, 140);
-        if (item.title !== nextTitle) {
-          item.title = nextTitle;
+        let metadataChanged = false;
+        if (typeof p.pageCount === 'number' && p.pageCount > 0 && item.pageCount !== p.pageCount) {
+          item.pageCount = p.pageCount;
           metadataChanged = true;
         }
-      }
-      if (annotationsChanged) annotationCache.set(id, nextAnnotations);
+        if (typeof p.title === 'string' && p.title.trim()) {
+          const nextTitle = p.title.trim().slice(0, 140);
+          if (item.title !== nextTitle) {
+            item.title = nextTitle;
+            metadataChanged = true;
+          }
+        }
+        if (annotationsChanged) annotationCache.set(id, nextAnnotations);
 
-      const writeTask = async () => {
-        if (buf && buf.length) await writeFileAtomic(pdfPathFor(id), buf);
+        // The whole check + write happens inside the per-item queue so two
+        // windows can never both pass the revision check and then race.
+        if (hasBaseBytes) await writeFileAtomic(pdfPathFor(id), buf);
         if (thumbBuf) await writeFileAtomic(thumbPathFor(id), thumbBuf);
         if (annotationsChanged) await persistAnnotations(id, nextAnnotations);
-      };
-      await enqueueItemWrite(id, writeTask);
-      if (metadataChanged) writeLibrary();
-      // The thumbnail is not echoed back: the renderer already has it, and
-      // skipping the base64 read keeps small autosaves small on the wire.
-      return { item: { ...item } };
-    } catch (err) {
-      const id = payload && payload.id;
-      if (validId(id)) {
-        // Drop the cached snapshot if its write failed so the next operation
-        // rebuilds from what is actually on disk.
-        annotationCache.delete(id);
+        if (structural) item.rev = currentRev + 1;
+        if (metadataChanged || structural) writeLibrary();
+        // The thumbnail is not echoed back: the renderer already has it, and
+        // skipping the base64 read keeps small autosaves small on the wire.
+        return { item: { ...item }, changed: metadataChanged || structural };
+      });
+      if (result && result.changed) {
+        delete result.changed;
+        notifyLibraryChanged('items');
       }
+      return result;
+    } catch (err) {
+      // Drop the cached snapshot if its write failed so the next operation
+      // rebuilds from what is actually on disk.
+      annotationCache.delete(id);
       return { error: err.message || String(err) };
     }
   });
@@ -625,6 +667,7 @@ function registerLibraryIpc() {
           fs.rmSync(f, { force: true });
         } catch (_) {}
       }
+      notifyLibraryChanged('items');
       return { ok: true };
     } catch (err) {
       return { error: err.message || String(err) };
@@ -636,27 +679,44 @@ function registerLibraryIpc() {
 // Menu + window
 // ---------------------------------------------------------------------------
 
-let mainWindow = null;
-let isDirty = false;
-// True while the open document is backed by a library item (notebook or
-// imported PDF) that autosaves into <project>/data/library.
-let isAutosave = false;
-let allowClose = false;
-let closeRequestPending = false;
-// Set while a Cmd+Q / app.quit() is in flight. A deferred close (autosave
-// flush or the discard dialog) cancels the first quit attempt, so once the
-// window actually closes we resume quitting if the user had asked to quit.
-let quitRequested = false;
-let lastDir = null;
+// Every BrowserWindow owns its dirty/autosave/close state. Documents, undo
+// stacks and all view state live inside each renderer; this map only holds
+// what the main process needs to close the right window safely.
+const windowStates = new Map();
+// Set while Cmd+Q / app.quit() is in flight. A deferred close (autosave flush
+// or the discard dialog) cancels the first quit attempt; once every window
+// has closed we call app.quit() again to finish the quit.
+let isQuitting = false;
 
 app.on('before-quit', () => {
-  quitRequested = true;
+  isQuitting = true;
 });
 
+function getWindowState(win) {
+  if (!win || win.isDestroyed()) return null;
+  return windowStates.get(win.id) || null;
+}
+
+function openWindows() {
+  return BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed() && windowStates.has(win.id));
+}
+
+function focusedOrFirstWindow() {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed()) return focused;
+  const open = openWindows();
+  return open.length ? open[0] : null;
+}
+
 function sendCommand(command) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('menu-command', command);
+  const target = focusedOrFirstWindow();
+  if (target) {
+    target.webContents.send('menu-command', command);
+    return;
   }
+  // With no windows left, File > Open still does the obvious thing: make a
+  // window and show the picker there.
+  if (command === 'open') createWindow({ launch: { kind: 'open-dialog' } });
 }
 
 function buildMenu() {
@@ -681,12 +741,25 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
+        {
+          label: 'New Window',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => createWindow({ parent: focusedOrFirstWindow() }),
+        },
+        { type: 'separator' },
         { label: 'Open PDF…', accelerator: 'CmdOrCtrl+O', click: () => sendCommand('open') },
+        {
+          label: 'Open PDF in New Window…',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: () => openPdfInNewWindow(),
+        },
+        { type: 'separator' },
         { label: 'Export Annotated PDF…', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('export') },
         { type: 'separator' },
         { label: 'Back to Library', accelerator: 'CmdOrCtrl+Shift+L', click: () => sendCommand('home') },
         { type: 'separator' },
-        isMac ? { role: 'close' } : { role: 'quit' },
+        { role: 'close' },
+        ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit' }]),
       ],
     },
     {
@@ -723,14 +796,14 @@ function buildMenu() {
           : [{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }]),
       ],
     },
-    {
-      label: 'Window',
-      submenu: [
-        { role: 'minimize' },
-        { role: 'zoom' },
-        ...(isMac ? [{ type: 'separator' }, { role: 'front' }] : []),
-      ],
-    },
+    ...(isMac
+      ? [{ role: 'windowMenu' }]
+      : [
+          {
+            label: 'Window',
+            submenu: [{ role: 'minimize' }, { role: 'zoom' }],
+          },
+        ]),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -744,42 +817,67 @@ function safePdfName(name) {
   return cleaned;
 }
 
+async function pickPdfFile(parent) {
+  const options = {
+    title: 'Open PDF',
+    properties: ['openFile'],
+    filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
+  };
+  const result = parent && !parent.isDestroyed() ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  if (result.canceled || !result.filePaths.length) return { canceled: true };
+  const filePath = result.filePaths[0];
+  try {
+    const buf = await fsp.readFile(filePath);
+    return {
+      canceled: false,
+      path: filePath,
+      name: path.basename(filePath),
+      data: new Uint8Array(buf),
+    };
+  } catch (err) {
+    return { canceled: false, error: err.message || String(err) };
+  }
+}
+
+async function openPdfInNewWindow() {
+  const parent = focusedOrFirstWindow();
+  const res = await pickPdfFile(parent);
+  if (res.canceled) return null;
+  if (res.error) {
+    dialog.showErrorBox('Could not open PDF', res.error);
+    return null;
+  }
+  const parentState = getWindowState(parent);
+  if (parentState && res.path) parentState.lastDir = path.dirname(res.path);
+  return createWindow({
+    parent,
+    launch: { kind: 'file', name: res.name, path: res.path, data: res.data },
+  });
+}
+
 function registerIpc() {
   ipcMain.handle('pdf:open', async (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
-    const result = await dialog.showOpenDialog(win, {
-      title: 'Open PDF',
-      properties: ['openFile'],
-      filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
-    });
-    if (result.canceled || !result.filePaths.length) return { canceled: true };
-    const filePath = result.filePaths[0];
-    try {
-      const buf = await fsp.readFile(filePath);
-      lastDir = path.dirname(filePath);
-      return {
-        canceled: false,
-        path: filePath,
-        name: path.basename(filePath),
-        data: new Uint8Array(buf),
-      };
-    } catch (err) {
-      return { canceled: false, error: err.message || String(err) };
-    }
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const result = await pickPdfFile(win);
+    const st = getWindowState(win);
+    if (st && !result.canceled && result.path) st.lastDir = path.dirname(result.path);
+    return result;
   });
 
   ipcMain.handle('pdf:save', async (event, payload) => {
-    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const st = getWindowState(win);
     const { defaultName, data, directory } = payload || {};
     if (!data) return { canceled: false, error: 'No PDF data to save.' };
-    let baseDir = lastDir || app.getPath('documents');
+    let baseDir = (st && st.lastDir) || app.getPath('documents');
     if (directory && fs.existsSync(directory)) baseDir = directory;
     const defaultPath = path.join(baseDir, safePdfName(defaultName));
-    const result = await dialog.showSaveDialog(win, {
+    const options = {
       title: 'Export Annotated PDF',
       defaultPath,
       filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
-    });
+    };
+    const result = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return { canceled: true };
     try {
       let bytes;
@@ -788,7 +886,7 @@ function registerIpc() {
       else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       else return { canceled: false, error: 'Invalid PDF data.' };
       await fsp.writeFile(result.filePath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-      lastDir = path.dirname(result.filePath);
+      if (st) st.lastDir = path.dirname(result.filePath);
       return { canceled: false, path: result.filePath };
     } catch (err) {
       return { canceled: false, error: err.message || String(err) };
@@ -796,7 +894,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('window:set-fullscreen', (event, flag) => {
-    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return { fullscreen: false };
     const want = !!flag;
     try {
@@ -809,45 +907,116 @@ function registerIpc() {
   });
 
   ipcMain.handle('window:is-fullscreen', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const win = BrowserWindow.fromWebContents(event.sender);
     return { fullscreen: !!(win && !win.isDestroyed() && win.isFullScreen()) };
   });
 
-  ipcMain.on('app:set-dirty', (event, dirty, autosave) => {
-    isDirty = !!dirty;
-    if (typeof autosave === 'boolean') isAutosave = autosave;
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) {
-      if (process.platform === 'darwin' && typeof win.setDocumentEdited === 'function') {
-        win.setDocumentEdited(isDirty);
+  // A new window pulls its pending launch request once it has booted. Using a
+  // pull instead of a push avoids racing the renderer's listener setup.
+  ipcMain.handle('window:get-launch', (event) => {
+    const st = getWindowState(BrowserWindow.fromWebContents(event.sender));
+    if (!st || st.launchConsumed || !st.launch) return null;
+    st.launchConsumed = true;
+    const launch = st.launch;
+    st.launch = null;
+    return launch;
+  });
+
+  ipcMain.on('window:ready', (event) => {
+    const st = getWindowState(BrowserWindow.fromWebContents(event.sender));
+    if (!st) return;
+    st.windowReady = true;
+    maybeShowWindow(st);
+  });
+
+  ipcMain.handle('window:open-new', async (event, payload) => {
+    try {
+      const p = payload || {};
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      let launch = null;
+      if (p.libraryId != null) {
+        const id = String(p.libraryId);
+        if (!validId(id)) return { error: 'Unknown item.' };
+        const lib = readLibrary();
+        const item = lib.items.find((it) => it.id === id);
+        if (!item) return { error: 'That item is no longer in your library.' };
+        launch = { kind: 'library', id };
       }
+      const win = createWindow({ parent, launch });
+      return { ok: true, id: win.id };
+    } catch (err) {
+      return { error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.on('app:set-dirty', (event, dirty, autosave) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const st = getWindowState(win);
+    if (!st) return;
+    st.dirty = !!dirty;
+    if (typeof autosave === 'boolean') st.autosave = !!autosave;
+    if (!win.isDestroyed() && process.platform === 'darwin' && typeof win.setDocumentEdited === 'function') {
+      win.setDocumentEdited(st.dirty);
     }
   });
 
   // Autosaved documents (notebooks + imported PDFs): the renderer flushes
-  // pending changes, then confirms.
+  // pending changes for the window that was asked to close, then confirms.
   ipcMain.on('app:close-ready', (event, ok) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
-    closeRequestPending = false;
+    const st = getWindowState(win);
+    if (!st) return;
+    st.closeRequestPending = false;
     if (ok) {
-      allowClose = true;
-      win.close();
+      st.allowClose = true;
+      if (!win.isDestroyed()) win.close();
+    } else {
+      // The window stays open (for example its autosave failed), so any quit
+      // that was waiting on it is cancelled.
+      isQuitting = false;
     }
   });
 }
 
-function createWindow({ show = true, smoke = false } = {}) {
+function cascadeBounds(parent) {
+  try {
+    const pb = parent.getBounds();
+    const area = screen.getDisplayMatching(pb).workArea;
+    const width = Math.min(1360, Math.max(980, area.width - 48));
+    const height = Math.min(920, Math.max(640, area.height - 48));
+    let x = pb.x + 30;
+    let y = pb.y + 28;
+    if (x + width > area.x + area.width - 12) x = pb.x - 30;
+    if (y + height > area.y + area.height - 12) y = pb.y - 28;
+    x = Math.max(area.x + 12, Math.min(x, area.x + area.width - width - 12));
+    y = Math.max(area.y + 12, Math.min(y, area.y + area.height - height - 12));
+    return { x, y, width, height };
+  } catch (_) {
+    return {};
+  }
+}
+
+function maybeShowWindow(st) {
+  if (!st || st.isSmoke || st.shown || !st.show) return;
+  if (!st.readyToShow) return;
+  // A window launched straight onto a document waits until that document has
+  // been loaded (or the open dialog dismissed) so the library never flashes.
+  if (st.needsWindowReady && !st.windowReady) return;
+  st.shown = true;
+  clearTimeout(st.showFallback);
+  const win = st.win;
+  if (win && !win.isDestroyed()) win.show();
+}
+
+function createWindow({ show = true, smoke = false, launch = null, guardClose, parent = null } = {}) {
   const isMac = process.platform === 'darwin';
-  isDirty = false;
-  isAutosave = false;
-  allowClose = false;
-  closeRequestPending = false;
-  quitRequested = false;
+  const isSmokeWindow = smoke || IS_SMOKE;
+  const bounds = !isSmokeWindow && parent && !parent.isDestroyed() ? cascadeBounds(parent) : {};
 
   const win = new BrowserWindow({
-    width: 1360,
-    height: 920,
+    ...bounds,
+    width: bounds.width || 1360,
+    height: bounds.height || 920,
     minWidth: 980,
     minHeight: 640,
     show: false,
@@ -865,56 +1034,97 @@ function createWindow({ show = true, smoke = false } = {}) {
     },
   });
 
-  mainWindow = win;
+  const st = {
+    win,
+    show: !!show,
+    isSmoke: isSmokeWindow,
+    // Smoke windows normally skip the close handshake; tests can opt back in
+    // to exercise the real flush-before-close path on a hidden window.
+    guardClose: guardClose === undefined ? !isSmokeWindow : !!guardClose,
+    allowClose: false,
+    closeRequestPending: false,
+    dirty: false,
+    autosave: false,
+    lastDir: null,
+    launch: launch || null,
+    launchConsumed: false,
+    needsWindowReady: !!launch,
+    windowReady: false,
+    readyToShow: false,
+    shown: false,
+    showFallback: 0,
+  };
+  windowStates.set(win.id, st);
 
   win.once('ready-to-show', () => {
-    if (show && !smoke) win.show();
+    st.readyToShow = true;
+    maybeShowWindow(st);
   });
+
+  if (launch && !isSmokeWindow) {
+    // If a renderer is slow or fails before signalling readiness, still show
+    // the window instead of leaving it invisible.
+    st.showFallback = setTimeout(() => {
+      st.windowReady = true;
+      maybeShowWindow(st);
+    }, 15000);
+    if (st.showFallback.unref) st.showFallback.unref();
+  }
 
   // Never navigate away or open external windows from the renderer.
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   win.on('close', (event) => {
-    if (smoke || allowClose) return;
-    if (isAutosave) {
-      // Give the renderer a chance to flush the document's autosave first.
+    if (!st.guardClose || st.allowClose) return;
+    if (st.autosave) {
+      // Give this window's renderer a chance to flush its document first.
       event.preventDefault();
-      if (!closeRequestPending) {
-        closeRequestPending = true;
+      if (!st.closeRequestPending) {
+        st.closeRequestPending = true;
         win.webContents.send('app:request-close');
       }
       return;
     }
-    if (!isDirty) return;
+    if (!st.dirty) return;
     event.preventDefault();
+    const quitting = isQuitting;
     const choice = dialog.showMessageBoxSync(win, {
       type: 'warning',
-      buttons: ['Cancel', 'Discard and Quit'],
+      buttons: ['Cancel', quitting ? 'Discard and Quit' : 'Discard and Close'],
       defaultId: 0,
       cancelId: 0,
       message: 'You have annotations that have not been saved.',
-      detail: 'If you close the app now, these annotations will be lost.',
+      detail: quitting
+        ? 'If you quit now, these annotations will be lost.'
+        : 'If you close this window now, these annotations will be lost.',
     });
     if (choice === 1) {
-      allowClose = true;
+      st.allowClose = true;
       win.close();
     } else {
-      quitRequested = false;
+      isQuitting = false;
     }
   });
 
   win.on('closed', () => {
-    closeRequestPending = false;
-    if (mainWindow === win) mainWindow = null;
-    if (quitRequested && !IS_SMOKE) {
-      quitRequested = false;
+    clearTimeout(st.showFallback);
+    windowStates.delete(win.id);
+    // The first app.quit() was interrupted by a deferred close. Once the last
+    // window has finished closing, ask Electron to finish quitting.
+    if (isQuitting && !IS_SMOKE && openWindows().length === 0) {
       setImmediate(() => app.quit());
     }
   });
 
   win.loadURL(`${APP_SCHEME}://${APP_HOST}/index.html`);
   return win;
+}
+
+if (IS_SMOKE) {
+  // Lets the smoke runner create/observe real extra windows (including ones
+  // with the close guard enabled) without exposing anything in production.
+  global.__axiomTest = { createWindow, getWindowState, windowStates };
 }
 
 if (IS_SMOKE) {
