@@ -55,6 +55,19 @@ editable, and export a clean flattened PDF only when you ask for one.
   page you were reading, and re-entering stays there.
 - **Fullscreen view** — hides all chrome and shows just the PDF with an
   unobtrusive exit button.
+- **Design studio** — four considered designs, each with a light and a dark
+  appearance and six accent themes (Navy, Cobalt, Vermilion, Forest, Plum,
+  Graphite). **Reading Room** (warm editorial paper, navy ink) stays the
+  default. **Blueprint** is a technical drafting grid with mono labels, and its
+  ice-blue backdrop can be refined with six curated canvas shades. **Blackboard**
+  is an ivory exercise book with a graph grid and red margin rule in light, and
+  a slate chalkboard with chalk-yellow accents and STIX serif maths glyphs in
+  dark. **Manuscript** is printed maths paper — cream or charcoal, STIX serif
+  headings, hairline rules and dark-red accents. Each design has six curated
+  canvas backdrop presets (no custom hex or sliders); grid tints adapt to the
+  chosen shade, and choices are remembered per design. Open **Axiom →
+  Settings…** (`⌘,`) or the **Design** menu; the centred sheet applies live to
+  every open window. **Reset to Reading Room** returns to the default look.
 
 ## Keyboard shortcuts
 
@@ -63,11 +76,15 @@ editable, and export a clean flattened PDF only when you ask for one.
 | Pen / Fineliner / Highlighter / Shape / Eraser | `P` / `F` / `H` / `S` / `E` |
 | Smaller / larger stroke | `[` / `]` |
 | Zoom in / zoom out | `+` / `-` (also `⌘+` / `⌘-`) |
-| Fit width / Fit page | `0` or `⌘0` / `⇧⌘0` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Open PDF / Export annotated PDF | `⌘O` / `⌘S` |
 | New window / Open PDF in new window | `⌘N` / `⇧⌘O` |
 | Toggle page thumbnails | `⌘\` |
+| Actual size / fit width / fit page | `⌘1` / `⌘0` / `⇧⌘0` |
+| Find in PDF / next / previous | `⌘F` / `⌘G` / `⇧⌘G` |
+| Search, fullscreen view, clear ink | **Edit**, **View** and **Pages** menus |
+| Design settings (Axiom → Settings…) | `⌘,` |
+| Toggle light / dark appearance | `⇧⌘D` |
 | Back to library | `⇧⌘L` |
 | Exit Rotate & Focus or Fullscreen view | `Esc` (closes an open size dropdown first) |
 

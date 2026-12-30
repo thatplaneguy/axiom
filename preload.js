@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld('api', {
   onMenuCommand: (callback) => {
     ipcRenderer.on('menu-command', (_event, command) => callback(command));
   },
+  // Design settings: report this window's active design/mode/theme to the
+  // native menu, and apply choices picked from that menu.
+  setDesignPrefs: (prefs) => ipcRenderer.send('design:sync', prefs),
+  onDesignPrefs: (callback) => {
+    ipcRenderer.on('design:set', (_event, prefs) => callback(prefs));
+  },
   // Library (home screen): PDFs and notebooks stored under <project>/data.
   libraryList: () => ipcRenderer.invoke('library:list'),
   libraryAdd: (payload) => ipcRenderer.invoke('library:add', payload),

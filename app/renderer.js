@@ -201,7 +201,6 @@
   const fileKindEl = $('#file-kind');
   const dirtyDot = $('#dirty-dot');
   const btnHome = $('#btn-home');
-  const btnOpen = $('#btn-open');
   const btnOpenHome = $('#btn-open-home');
   const btnNewNotebook = $('#btn-new-notebook');
   const btnExport = $('#btn-export');
@@ -216,10 +215,9 @@
   const colorInput = $('#color-input');
   const customSwatch = $('#custom-swatch');
   const colorGroup = $('#color-group');
-  const sizeSlider = $('#size-slider');
   const sizeValue = $('#size-value');
   const sizeDot = $('#size-dot');
-  const btnToolSettings = $('#btn-tool-settings');
+  const btnSize = $('#btn-size');
   const settingsPanel = $('#settings-panel');
   const settingsTitle = $('#settings-title');
   const settingsClose = $('#settings-close');
@@ -239,16 +237,14 @@
   const btnAddPage = $('#btn-add-page');
   const btnUndo = $('#btn-undo');
   const btnRedo = $('#btn-redo');
-  const btnClear = $('#btn-clear');
   const btnZoomOut = $('#btn-zoom-out');
   const btnZoomIn = $('#btn-zoom-in');
-  const btnFit = $('#btn-fit');
-  const btnFitPage = $('#btn-fit-page');
+  const btnZoomMenu = $('#btn-zoom-menu');
+  const zoomMenu = $('#zoom-menu');
   const zoomLabel = $('#zoom-label');
   const pageIndicator = $('#page-indicator');
   const toolHint = $('#tool-hint');
   const btnPresent = $('#btn-present');
-  const btnFullscreen = $('#btn-fullscreen');
   const floatBar = $('#float-bar');
   const floatToolWraps = $$('#float-bar .float-tool-wrap');
   const floatToolMenus = $$('#float-bar .float-tool-menu');
@@ -264,7 +260,6 @@
   const floatZoomValue = $('#float-zoom-value');
   const floatFitPage = $('#float-fit-page');
   const btnExitFullscreen = $('#btn-exit-fullscreen');
-  const btnFind = $('#btn-find');
   const btnPages = $('#btn-pages');
   const pagesMenu = $('#pages-menu');
   const pagesSelectLabel = $('#pages-select-label');
@@ -409,6 +404,7 @@
   let findSearchPromise = null;
   let findNavigated = false;
   let pagesMenuOpen = false;
+  let zoomMenuOpen = false;
   let thumbAnchor = null;
   let thumbDropPos = null;
   // Extracted page text models per open document (cleared on close/reload).
@@ -927,10 +923,8 @@
       left = vLeft + H;
       top = vTop;
     } else {
-      left = r.left;
-      top = r.bottom + gap;
-      left = clamp(left, margin, Math.max(margin, window.innerWidth - margin - W));
-      top = clamp(top, margin, Math.max(margin, window.innerHeight - margin - H));
+      anchorPopover(colorPicker, colorPickerTrigger, { gap, margin });
+      return;
     }
     colorPicker.style.left = `${Math.round(left)}px`;
     colorPicker.style.top = `${Math.round(top)}px`;
@@ -946,6 +940,7 @@
     closeLibMenus();
     closeFloatToolMenu();
     closePagesMenu();
+    closeZoomMenu();
     setSettingsOpen(false);
     colorPickerTrigger = trigger;
     const slotColor = normalizeHex(floatPalette.colors[floatPalette.slot] || activeColor());
@@ -1212,10 +1207,6 @@
     const tool = state.tool;
     const cfg = TOOL_CONFIG[tool];
     const size = state.sizes[tool];
-    sizeSlider.min = String(cfg.min);
-    sizeSlider.max = String(cfg.max);
-    sizeSlider.step = String(cfg.step);
-    sizeSlider.value = String(size);
     sizeValue.textContent = `${formatNumber(size)} ${cfg.unit}`;
     syncFloatToolMenuUI();
     if (state.presentation) layoutFloatBar();
@@ -1318,9 +1309,12 @@
     const cfg = TOOL_CONFIG[tool];
     const hasDoc = !!state.pdfDoc;
     const busy = state.loading || state.exporting;
-    btnToolSettings.disabled = !hasDoc || busy;
-    btnToolSettings.classList.toggle('is-active', state.settingsOpen);
-    btnToolSettings.setAttribute('aria-pressed', state.settingsOpen ? 'true' : 'false');
+    if (btnSize) {
+      btnSize.disabled = !hasDoc || busy;
+      btnSize.classList.toggle('is-active', state.settingsOpen);
+      btnSize.setAttribute('aria-pressed', state.settingsOpen ? 'true' : 'false');
+      btnSize.setAttribute('aria-expanded', state.settingsOpen ? 'true' : 'false');
+    }
     settingsPanel.hidden = !(state.settingsOpen && hasDoc);
     if (!hasDoc || !cfg) return;
     settingsTitle.textContent = `${cfg.label} settings`;
@@ -1351,9 +1345,14 @@
     if (next) {
       closeColorPicker({ restoreFocus: false });
       closePagesMenu();
+      if (designPanelOpen) closeDesignPanel();
     }
     state.settingsOpen = next;
     syncSettingsUI();
+    if (next) {
+      closeZoomMenu();
+      anchorPopover(settingsPanel, btnSize, { gap: 7 });
+    }
   }
 
   function toggleSettings() {
@@ -1381,19 +1380,12 @@
     const rot = isRotatedView();
     // In the rotated view both fit commands show the whole sheet, so the rail
     // button reads as active for either fit kind while a fit is engaged.
-    btnFit.classList.toggle('is-active', state.fitMode && state.fitKind === 'width');
-    if (btnFitPage) btnFitPage.classList.toggle('is-active', state.fitMode && state.fitKind === 'page');
     if (floatFitPage) {
       const active = state.fitMode && (rot || state.fitKind === 'page');
       floatFitPage.classList.toggle('is-active', active);
     }
     if (state.presentation) layoutFloatBar();
-  }
-
-  function updateClearButton() {
-    const page = getPage(state.currentPage);
-    const busy = state.loading || state.exporting;
-    btnClear.disabled = !state.pdfDoc || busy || !!live || !page || page.strokes.length === 0;
+    if (zoomMenuOpen) syncZoomMenuUI();
   }
 
   function syncHistoryUI() {
@@ -1405,7 +1397,6 @@
     btnRedo.disabled = redoOff;
     if (floatUndo) floatUndo.disabled = undoOff;
     if (floatRedo) floatRedo.disabled = redoOff;
-    updateClearButton();
   }
 
   function syncDirtyUI() {
@@ -1458,7 +1449,6 @@
     pageIndicator.textContent = `Page ${best.num} of ${state.numPages}`;
     if (best.num !== state.currentPage) {
       state.currentPage = best.num;
-      updateClearButton();
     }
     setActiveThumb(best.num, true);
   }
@@ -1476,9 +1466,8 @@
     customSwatch.disabled = !controlsEnabled;
     customSwatch.classList.toggle('is-disabled', !controlsEnabled);
     if (!controlsEnabled) closeColorPicker({ restoreFocus: false });
-    sizeSlider.disabled = !controlsEnabled;
+    if (btnSize) btnSize.disabled = !controlsEnabled;
 
-    btnOpen.disabled = busy;
     btnOpenHome.disabled = busy;
     btnNewNotebook.disabled = busy;
     btnHome.disabled = busy;
@@ -1493,12 +1482,9 @@
 
     btnZoomIn.disabled = !controlsEnabled;
     btnZoomOut.disabled = !controlsEnabled;
-    btnFit.disabled = !controlsEnabled;
-    if (btnFitPage) btnFitPage.disabled = !controlsEnabled;
-    if (btnFind) btnFind.disabled = !controlsEnabled || !!state.presentation;
+    if (btnZoomMenu) btnZoomMenu.disabled = !controlsEnabled;
     if (btnPages) btnPages.disabled = !controlsEnabled || !!state.presentation;
     if (btnPresent) btnPresent.disabled = !controlsEnabled;
-    if (btnFullscreen) btnFullscreen.disabled = !controlsEnabled;
     if (!controlsEnabled || state.presentation) {
       if (pagesMenuOpen) closePagesMenu();
     }
@@ -3373,12 +3359,7 @@
       btnPresent.classList.toggle('is-active', present);
       btnPresent.setAttribute('aria-pressed', present ? 'true' : 'false');
     }
-    if (btnFullscreen) {
-      btnFullscreen.classList.toggle('is-active', fsView);
-      btnFullscreen.setAttribute('aria-pressed', fsView ? 'true' : 'false');
-    }
     const canUse = !!state.pdfDoc && !state.loading && !state.exporting;
-    if (btnFind) btnFind.disabled = !canUse || present;
     if (btnPages) btnPages.disabled = !canUse || present;
   }
 
@@ -4854,10 +4835,6 @@
     setSettingsOpen(false);
     findOpen = true;
     if (findBar) findBar.hidden = false;
-    if (btnFind) {
-      btnFind.classList.add('is-active');
-      btnFind.setAttribute('aria-pressed', 'true');
-    }
     if (findInput) {
       findInput.focus({ preventScroll: true });
       findInput.select();
@@ -4893,10 +4870,6 @@
       findResults.innerHTML = '';
     }
     clearSearchHighlights();
-    if (btnFind) {
-      btnFind.classList.remove('is-active');
-      btnFind.setAttribute('aria-pressed', 'false');
-    }
     if (findInput) {
       if (resetInput) findInput.value = '';
       if (document.activeElement === findInput) findInput.blur();
@@ -4925,17 +4898,31 @@
     }
   }
 
+  // Anchors a fixed-position popover directly under (or above) its trigger
+  // button, clamped inside the window. Every dropdown in the app opens beside
+  // the control that spawned it.
+  function anchorPopover(pop, trigger, opts) {
+    if (!pop || !trigger) return;
+    const o = opts || {};
+    const gap = o.gap == null ? 6 : o.gap;
+    const margin = o.margin == null ? 8 : o.margin;
+    const tr = trigger.getBoundingClientRect();
+    const pw = pop.offsetWidth;
+    const ph = pop.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = tr.left;
+    if (o.align === 'right') left = tr.right - pw;
+    left = clamp(left, margin, Math.max(margin, vw - margin - pw));
+    let top = tr.bottom + gap;
+    if (top + ph > vh - margin && tr.top - gap - ph >= margin) top = tr.top - gap - ph;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
   function positionPagesMenu() {
     if (!pagesMenu || pagesMenu.hidden || !btnPages) return;
-    const r = btnPages.getBoundingClientRect();
-    const pr = pagesMenu.getBoundingClientRect();
-    const margin = 10;
-    let left = r.left;
-    let top = r.bottom + 6;
-    left = clamp(left, margin, Math.max(margin, window.innerWidth - margin - pr.width));
-    top = clamp(top, margin, Math.max(margin, window.innerHeight - margin - pr.height));
-    pagesMenu.style.left = `${Math.round(left)}px`;
-    pagesMenu.style.top = `${Math.round(top)}px`;
+    anchorPopover(pagesMenu, btnPages, { gap: 6, margin: 10 });
   }
 
   function syncPagesMenuUI() {
@@ -4966,6 +4953,10 @@
       if (act === 'delete') {
         disabled = disabled || (usingSelection ? selectedCount >= state.numPages : state.numPages <= 1);
       }
+      if (act === 'clear-ink') {
+        const curPage = getPage(state.currentPage);
+        disabled = disabled || !curPage || !curPage.strokes || curPage.strokes.length === 0;
+      }
       btn.disabled = disabled;
       if (act === 'select-pages') btn.classList.toggle('is-active', !!state.pageSelectMode);
     }
@@ -4974,6 +4965,7 @@
   function openPagesMenu() {
     if (!pagesMenu || !state.pdfDoc || state.loading || state.exporting || pageOpBusy || state.presentation) return false;
     closeLibMenus();
+    closeZoomMenu();
     if (colorPickerIsOpen()) closeColorPicker({ restoreFocus: false });
     setSettingsOpen(false);
     syncPagesMenuUI();
@@ -4990,6 +4982,62 @@
   function togglePagesMenu() {
     if (pagesMenuOpen) closePagesMenu();
     else openPagesMenu();
+  }
+
+  function syncZoomMenuUI() {
+    if (!zoomMenu) return;
+    const fitWidthActive = state.fitMode && state.fitKind === 'width';
+    const fitPageActive = state.fitMode && state.fitKind === 'page';
+    for (const btn of zoomMenu.querySelectorAll('[data-zoom]')) {
+      const val = btn.dataset.zoom;
+      let active = false;
+      if (val === 'fit-width') active = fitWidthActive;
+      else if (val === 'fit-page') active = fitPageActive;
+      else active = !state.fitMode && Math.abs(state.zoom - Number(val)) < 0.005;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      btn.disabled = !state.pdfDoc || !!state.presentation;
+    }
+  }
+
+  function closeZoomMenu() {
+    if (!zoomMenu) return;
+    zoomMenuOpen = false;
+    zoomMenu.hidden = true;
+    if (btnZoomMenu) btnZoomMenu.setAttribute('aria-expanded', 'false');
+  }
+
+  function openZoomMenu() {
+    if (!zoomMenu || !state.pdfDoc || state.presentation) return false;
+    closeLibMenus();
+    if (colorPickerIsOpen()) closeColorPicker({ restoreFocus: false });
+    if (pagesMenuOpen) closePagesMenu();
+    setSettingsOpen(false);
+    syncZoomMenuUI();
+    zoomMenuOpen = true;
+    zoomMenu.hidden = false;
+    if (btnZoomMenu) btnZoomMenu.setAttribute('aria-expanded', 'true');
+    anchorPopover(zoomMenu, btnZoomMenu, { gap: 6, margin: 10 });
+    return true;
+  }
+
+  function toggleZoomMenu() {
+    if (zoomMenuOpen) closeZoomMenu();
+    else openZoomMenu();
+  }
+
+  function applyZoomChoice(value) {
+    closeZoomMenu();
+    if (value === 'fit-width') {
+      fitWidth();
+      return;
+    }
+    if (value === 'fit-page') {
+      fitPage();
+      return;
+    }
+    const z = Number(value);
+    if (isFinite(z) && z > 0) setZoom(clamp(z, 0.25, 5), { fit: false });
   }
 
   function syncThumbSelectionUI() {
@@ -5356,6 +5404,10 @@
       }
       case 'extract': {
         return await extractPagesToPdf(targetNums);
+      }
+      case 'clear-ink': {
+        closePagesMenu();
+        return await clearCurrentPage();
       }
       default:
         return false;
@@ -7123,6 +7175,39 @@
       case 'fullscreen-view':
         toggleFullscreenView();
         break;
+      case 'design-menu':
+        toggleDesignPanel();
+        break;
+      case 'toggle-appearance':
+        toggleTheme();
+        break;
+      case 'zoom-actual':
+        setZoom(1, { fit: false });
+        break;
+      case 'page-insert-before':
+        handlePageAction('insert-before');
+        break;
+      case 'page-insert-after':
+        handlePageAction('insert-after');
+        break;
+      case 'page-select':
+        handlePageAction('select-pages');
+        break;
+      case 'page-rotate-cw':
+        handlePageAction('rotate-cw');
+        break;
+      case 'page-rotate-ccw':
+        handlePageAction('rotate-ccw');
+        break;
+      case 'page-extract':
+        handlePageAction('extract');
+        break;
+      case 'page-delete':
+        handlePageAction('delete');
+        break;
+      case 'page-clear-ink':
+        handlePageAction('clear-ink');
+        break;
       default:
         break;
     }
@@ -7228,6 +7313,10 @@
       if (live) {
         finishLive(true);
         syncHistoryUI();
+      } else if (designPanelOpen) {
+        closeDesignPanel();
+      } else if (zoomMenuOpen) {
+        closeZoomMenu();
       } else if (state.settingsOpen) {
         setSettingsOpen(false);
       } else if (floatMenuTool) {
@@ -7266,7 +7355,6 @@
   // ---------------------------------------------------------------------
 
   function bindEvents() {
-    btnOpen.addEventListener('click', openViaDialog);
     btnOpenHome.addEventListener('click', openViaDialog);
     btnNewNotebook.addEventListener('click', openNotebookModal);
     btnHome.addEventListener('click', goHome);
@@ -7379,9 +7467,10 @@
     window.addEventListener('resize', () => closeColorPicker({ restoreFocus: false }));
     window.addEventListener('blur', () => closeColorPicker({ restoreFocus: false }));
 
-    sizeSlider.addEventListener('input', () => setToolSize(sizeSlider.value));
 
-    btnToolSettings.addEventListener('click', toggleSettings);
+
+    if (btnSize) btnSize.addEventListener('click', toggleSettings);
+    if (btnZoomMenu) btnZoomMenu.addEventListener('click', toggleZoomMenu);
     settingsClose.addEventListener('click', () => setSettingsOpen(false));
     settingThickness.addEventListener('input', () => setToolSize(settingThickness.value));
     settingStab.addEventListener('input', () => setStabilization(state.tool, settingStab.value));
@@ -7400,6 +7489,26 @@
       },
       true
     );
+
+    // The zoom menu closes when clicking outside it or its own trigger.
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!zoomMenuOpen) return;
+        const t = e.target;
+        if (t && t.closest && (t.closest('#zoom-menu') || t.closest('#btn-zoom-menu'))) return;
+        closeZoomMenu();
+      },
+      true
+    );
+
+    if (zoomMenu) {
+      zoomMenu.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-zoom]') : null;
+        if (!btn || btn.disabled) return;
+        applyZoomChoice(btn.dataset.zoom);
+      });
+    }
 
     btnSidebar.addEventListener('click', toggleSidebar);
     btnSidebarCollapse.addEventListener('click', () => setSidebarCollapsed(true));
@@ -7485,7 +7594,6 @@
     btnAddPage.addEventListener('click', addNotebookPage);
 
     // Full-text search bar controls.
-    if (btnFind) btnFind.addEventListener('click', openFind);
     if (findClose) findClose.addEventListener('click', () => closeFind());
     if (findPrev) findPrev.addEventListener('click', () => findStep(-1));
     if (findNext) findNext.addEventListener('click', () => findStep(1));
@@ -7521,7 +7629,6 @@
 
     btnUndo.addEventListener('click', undo);
     btnRedo.addEventListener('click', redo);
-    btnClear.addEventListener('click', clearCurrentPage);
 
     confirmOk.addEventListener('click', () => closeConfirm(true));
     confirmCancel.addEventListener('click', () => closeConfirm(false));
@@ -7565,11 +7672,8 @@
 
     btnZoomOut.addEventListener('click', () => zoomBy(1 / 1.2));
     btnZoomIn.addEventListener('click', () => zoomBy(1.2));
-    btnFit.addEventListener('click', fitWidth);
-    if (btnFitPage) btnFitPage.addEventListener('click', fitPage);
 
     if (btnPresent) btnPresent.addEventListener('click', togglePresentation);
-    if (btnFullscreen) btnFullscreen.addEventListener('click', toggleFullscreenView);
     if (btnExitFullscreen) btnExitFullscreen.addEventListener('click', exitFullscreenView);
     if (floatExit) floatExit.addEventListener('click', exitPresentation);
     document.addEventListener(
@@ -7659,45 +7763,387 @@
   }
 
   // ---------------------------------------------------------------------
-  // Theme (light "reading room" / dark graphite)
+  // Appearance + design studio
   // ---------------------------------------------------------------------
-
+  // Three independent axes:
+  //   Design      typography, shape language, surfaces (Reading Room default)
+  //   Appearance  light / dark
+  //   Theme       accent palette (Navy default)
+  // Choices live in localStorage (shared by every window's storage events)
+  // and are mirrored to the native Design menu through window.api.
   const THEME_KEY = 'pdfAnnotator.theme';
-  const btnTheme = $('#btn-theme');
+  const DESIGN_KEY = 'pdfAnnotator.design';
+  const ACCENT_KEY = 'pdfAnnotator.accentTheme';
+  const BACKDROP_KEY = 'pdfAnnotator.backdrop';
+  const DESIGNS = [
+    { id: 'reading-room', label: 'Reading Room' },
+    { id: 'blueprint', label: 'Blueprint' },
+    { id: 'blackboard', label: 'Blackboard' },
+    { id: 'manuscript', label: 'Manuscript' },
+  ];
+  // Canvas backdrop presets per design: the surface behind the page. Each
+  // preset carries its own grid tint so gridded designs stay harmonious.
+  const BACKDROP_PRESETS = {
+    'reading-room': [
+      { id: 'default', label: 'Default', bg: null },
+      { id: 'parchment', label: 'Parchment', bg: '#eae4d6' },
+      { id: 'cork', label: 'Cork', bg: '#ddd4c2' },
+      { id: 'sage', label: 'Sage', bg: '#d3d9d0' },
+      { id: 'slate', label: 'Slate', bg: '#32363d' },
+      { id: 'ink', label: 'Ink', bg: '#23242a' },
+    ],
+    blueprint: [
+      { id: 'default', label: 'Default', bg: null },
+      { id: 'paper', label: 'Paper', bg: '#f4f7fa' },
+      { id: 'mist', label: 'Mist', bg: '#dbe7f1' },
+      { id: 'dove', label: 'Dove', bg: '#c2d2e0' },
+      { id: 'slate', label: 'Slate', bg: '#33414e' },
+      { id: 'midnight', label: 'Midnight', bg: '#16212b' },
+    ],
+    blackboard: [
+      { id: 'default', label: 'Default', bg: null },
+      { id: 'board', label: 'Board', bg: '#2a3027' },
+      { id: 'slate', label: 'Slate', bg: '#3c4239' },
+      { id: 'cream', label: 'Cream', bg: '#f3efdf' },
+      { id: 'pewter', label: 'Pewter', bg: '#4d5148' },
+      { id: 'night', label: 'Night', bg: '#141813' },
+    ],
+    manuscript: [
+      { id: 'default', label: 'Default', bg: null },
+      { id: 'cream', label: 'Cream', bg: '#efece3' },
+      { id: 'bone', label: 'Bone', bg: '#e7e4da' },
+      { id: 'dove', label: 'Dove', bg: '#d8d8d2' },
+      { id: 'charcoal', label: 'Charcoal', bg: '#2a2a2e' },
+      { id: 'ink', label: 'Ink', bg: '#1c1c1f' },
+    ],
+  };
+  const ACCENT_THEMES = [
+    { id: 'navy', label: 'Navy' },
+    { id: 'cobalt', label: 'Cobalt' },
+    { id: 'vermilion', label: 'Vermilion' },
+    { id: 'forest', label: 'Forest' },
+    { id: 'plum', label: 'Plum' },
+    { id: 'graphite', label: 'Graphite' },
+  ];
+  const designPrefs = { design: 'reading-room', theme: 'navy' };
+  let backdropPrefs = {};
+  let designPanelOpen = false;
+  const backdropOptions = $('#backdrop-options');
+  const themeSection = $('#theme-section');
+  const designPanel = $('#design-panel');
+  const designClose = $('#design-close');
+  const designReset = $('#design-reset');
+  const designOptions = $$('#design-options .design-option');
+  const appearanceOptions = $$('#appearance-options .appearance-option');
+  const themeOptions = $$('#theme-options .theme-option');
 
-  function applyTheme(theme) {
-    const dark = theme === 'dark';
-    document.body.classList.toggle('theme-dark', dark);
-    if (btnTheme) {
-      btnTheme.setAttribute('aria-pressed', dark ? 'true' : 'false');
-      btnTheme.title = dark
-        ? 'Switch to light theme (⇧⌘D)'
-        : 'Switch to dark theme (⇧⌘D)';
-    }
+  function pickStored(key, ids, fallback) {
+    try {
+      const value = localStorage.getItem(key);
+      if (ids.includes(value)) return value;
+    } catch (_) {}
+    return fallback;
   }
 
   function currentTheme() {
     return document.body.classList.contains('theme-dark') ? 'dark' : 'light';
   }
 
-  function setTheme(theme) {
-    applyTheme(theme);
+  function currentDesignPrefs() {
+    return {
+      design: designPrefs.design,
+      mode: currentTheme(),
+      theme: designPrefs.theme,
+      backdrop: backdropPrefs[designPrefs.design] || 'default',
+    };
+  }
+
+  function currentBackdropList() {
+    return BACKDROP_PRESETS[designPrefs.design] || BACKDROP_PRESETS['reading-room'];
+  }
+
+  function currentBackdropId() {
+    const id = backdropPrefs[designPrefs.design];
+    return currentBackdropList().some((p) => p.id === id) ? id : 'default';
+  }
+
+  // Applies the stored canvas backdrop for the active design as inline custom
+  // properties; 'default' clears the override so the design tokens show.
+  function applyBackdrop() {
+    const preset = currentBackdropList().find((p) => p.id === currentBackdropId());
+    if (!preset || !preset.bg) {
+      document.body.style.removeProperty('--workspace');
+      document.body.style.removeProperty('--grid-line');
+      return;
+    }
+    document.body.style.setProperty('--workspace', preset.bg);
+    document.body.style.removeProperty('--grid-line');
+    const gridy = designPrefs.design === 'blueprint' || designPrefs.design === 'blackboard';
+    if (gridy) {
+      const light = isColorLight(preset.bg);
+      document.body.style.setProperty(
+        '--grid-line',
+        light ? 'rgba(16, 41, 63, 0.09)' : 'rgba(220, 232, 240, 0.09)'
+      );
+    }
+  }
+
+  function isColorLight(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return true;
+    const v = parseInt(m[1], 16);
+    const r = (v >> 16) & 255;
+    const g = (v >> 8) & 255;
+    const b = v & 255;
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150;
+  }
+
+  function loadBackdropPrefs() {
+    let parsed = null;
     try {
-      localStorage.setItem(THEME_KEY, theme);
+      parsed = JSON.parse(localStorage.getItem(BACKDROP_KEY) || 'null');
+    } catch (_) {
+      parsed = null;
+    }
+    backdropPrefs = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+    for (const key of Object.keys(backdropPrefs)) {
+      if (!DESIGNS.some((d) => d.id === key) || typeof backdropPrefs[key] !== 'string') {
+        delete backdropPrefs[key];
+      }
+    }
+  }
+
+  function persistBackdropPrefs() {
+    try {
+      const json = JSON.stringify(backdropPrefs);
+      if (localStorage.getItem(BACKDROP_KEY) !== json) localStorage.setItem(BACKDROP_KEY, json);
     } catch (_) {}
+  }
+
+  function setBackdrop(presetId, opts) {
+    const o = opts || {};
+    const list = currentBackdropList();
+    const preset = list.find((p) => p.id === presetId);
+    const id = preset ? preset.id : 'default';
+    if (id === 'default') delete backdropPrefs[designPrefs.design];
+    else backdropPrefs[designPrefs.design] = id;
+    applyBackdrop();
+    renderBackdropOptions();
+    if (o.persist !== false) persistBackdropPrefs();
+    if (o.notify !== false) syncDesignPrefsToMain();
+  }
+
+  function renderBackdropOptions() {
+    if (!backdropOptions) return;
+    const active = currentBackdropId();
+    const list = currentBackdropList();
+    // Read the design's own default surface with any inline preset cleared,
+    // so the Default swatch keeps showing the design colour while another
+    // preset is active.
+    const inlineWorkspace = document.body.style.getPropertyValue('--workspace');
+    const inlineGrid = document.body.style.getPropertyValue('--grid-line');
+    document.body.style.removeProperty('--workspace');
+    document.body.style.removeProperty('--grid-line');
+    const fallback = getComputedStyle(document.body).getPropertyValue('--workspace').trim();
+    if (inlineWorkspace) document.body.style.setProperty('--workspace', inlineWorkspace);
+    if (inlineGrid) document.body.style.setProperty('--grid-line', inlineGrid);
+    backdropOptions.textContent = '';
+    for (const preset of list) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'backdrop-option';
+      btn.dataset.backdrop = preset.id;
+      btn.title = preset.label;
+      btn.setAttribute('aria-label', `${preset.label} backdrop`);
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', preset.id === active ? 'true' : 'false');
+      btn.classList.toggle('is-active', preset.id === active);
+      if (preset.bg) btn.style.setProperty('--bd', preset.bg);
+      else btn.style.setProperty('--bd', fallback || '#f1eee7');
+      backdropOptions.appendChild(btn);
+    }
+  }
+
+  function syncDesignPrefsToMain() {
+    if (window.api && typeof window.api.setDesignPrefs === 'function') {
+      window.api.setDesignPrefs(currentDesignPrefs());
+    }
+  }
+
+  function updateDesignPanelState() {
+    for (const el of designOptions) {
+      const active = el.dataset.design === designPrefs.design;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    const mode = currentTheme();
+    for (const el of appearanceOptions) {
+      const active = el.dataset.mode === mode;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    for (const el of themeOptions) {
+      const active = el.dataset.theme === designPrefs.theme;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    // Blackboard and Manuscript carry their own chalk-yellow / ink-red
+    // accents as part of the design, so the accent palette is offered only
+    // for Reading Room and Blueprint.
+    if (themeSection) {
+      themeSection.hidden = designPrefs.design === 'blackboard' || designPrefs.design === 'manuscript';
+    }
+    const designLabel = $('#design-current-label');
+    if (designLabel) {
+      const d = DESIGNS.find((x) => x.id === designPrefs.design);
+      designLabel.textContent = d ? d.label : 'Reading Room';
+    }
+    const themeLabel = $('#theme-current-label');
+    if (themeLabel) {
+      const t = ACCENT_THEMES.find((x) => x.id === designPrefs.theme);
+      themeLabel.textContent = t ? t.label : 'Navy';
+    }
+  }
+
+  function applyAppearance(mode) {
+    const dark = mode === 'dark';
+    document.body.classList.toggle('theme-dark', dark);
+    renderBackdropOptions();
+    updateDesignPanelState();
+  }
+
+  function applyDesign(design) {
+    designPrefs.design = DESIGNS.some((d) => d.id === design) ? design : 'reading-room';
+    document.body.dataset.design = designPrefs.design;
+    applyBackdrop();
+    renderBackdropOptions();
+    updateDesignPanelState();
+  }
+
+  function applyAccentTheme(theme) {
+    designPrefs.theme = ACCENT_THEMES.some((t) => t.id === theme) ? theme : 'navy';
+    document.body.dataset.theme = designPrefs.theme;
+    updateDesignPanelState();
+  }
+
+  function persistPref(key, value) {
+    try {
+      if (localStorage.getItem(key) !== value) localStorage.setItem(key, value);
+    } catch (_) {}
+  }
+
+  function setTheme(theme) {
+    const mode = theme === 'dark' ? 'dark' : 'light';
+    applyAppearance(mode);
+    persistPref(THEME_KEY, mode);
+    syncDesignPrefsToMain();
+  }
+
+  function setDesign(design) {
+    applyDesign(design);
+    persistPref(DESIGN_KEY, designPrefs.design);
+    syncDesignPrefsToMain();
+  }
+
+  function setAccentTheme(theme) {
+    applyAccentTheme(theme);
+    persistPref(ACCENT_KEY, designPrefs.theme);
+    syncDesignPrefsToMain();
+  }
+
+  function setDesignPrefs(prefs, opts) {
+    const o = opts || {};
+    const p = prefs && typeof prefs === 'object' ? prefs : {};
+    if (p.mode) applyAppearance(p.mode === 'dark' ? 'dark' : 'light');
+    if (p.design) applyDesign(p.design);
+    if (p.theme) applyAccentTheme(p.theme);
+    if (typeof p.backdrop === 'string') {
+      const list = currentBackdropList();
+      const valid = list.some((x) => x.id === p.backdrop) ? p.backdrop : 'default';
+      if (valid === 'default') delete backdropPrefs[designPrefs.design];
+      else backdropPrefs[designPrefs.design] = valid;
+      applyBackdrop();
+      renderBackdropOptions();
+    }
+    if (o.persist !== false) {
+      persistPref(THEME_KEY, currentTheme());
+      persistPref(DESIGN_KEY, designPrefs.design);
+      persistPref(ACCENT_KEY, designPrefs.theme);
+      persistBackdropPrefs();
+    }
+    if (o.notify !== false) syncDesignPrefsToMain();
   }
 
   function toggleTheme() {
     setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
   }
 
-  function initTheme() {
-    let stored = 'light';
-    try {
-      stored = localStorage.getItem(THEME_KEY) || 'light';
-    } catch (_) {}
-    applyTheme(stored === 'dark' ? 'dark' : 'light');
-    if (btnTheme) btnTheme.addEventListener('click', toggleTheme);
+  function resetDesignPrefs() {
+    backdropPrefs = {};
+    persistBackdropPrefs();
+    setDesignPrefs({ mode: 'light', design: 'reading-room', theme: 'navy', backdrop: 'default' });
+  }
+
+  function setDesignPanelOpen(open) {
+    designPanelOpen = !!open;
+    if (designPanel) designPanel.hidden = !designPanelOpen;
+    if (designPanelOpen) {
+      if (state.settingsOpen) setSettingsOpen(false);
+      closeZoomMenu();
+      closePagesMenu();
+      closeColorPicker({ restoreFocus: false });
+      updateDesignPanelState();
+    }
+  }
+
+  function openDesignPanel() {
+    setDesignPanelOpen(true);
+  }
+
+  function closeDesignPanel() {
+    setDesignPanelOpen(false);
+  }
+
+  function toggleDesignPanel() {
+    setDesignPanelOpen(!designPanelOpen);
+  }
+
+  function initDesignStudio() {
+    const storedDesign = pickStored(DESIGN_KEY, DESIGNS.map((d) => d.id), 'reading-room');
+    const storedTheme = pickStored(ACCENT_KEY, ACCENT_THEMES.map((t) => t.id), 'navy');
+    const storedMode = pickStored(THEME_KEY, ['light', 'dark'], 'light');
+    loadBackdropPrefs();
+    applyAppearance(storedMode);
+    applyDesign(storedDesign);
+    applyAccentTheme(storedTheme);
+
+    if (designClose) designClose.addEventListener('click', closeDesignPanel);
+    if (designReset) designReset.addEventListener('click', resetDesignPrefs);
+    for (const el of designOptions) {
+      el.addEventListener('click', () => setDesign(el.dataset.design));
+    }
+    for (const el of appearanceOptions) {
+      el.addEventListener('click', () => setTheme(el.dataset.mode));
+    }
+    for (const el of themeOptions) {
+      el.addEventListener('click', () => setAccentTheme(el.dataset.theme));
+    }
+    if (backdropOptions) {
+      backdropOptions.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-backdrop]') : null;
+        if (!btn) return;
+        setBackdrop(btn.dataset.backdrop);
+      });
+    }
+    document.addEventListener('pointerdown', (e) => {
+      if (!designPanelOpen) return;
+      if (designPanel && designPanel.contains(e.target)) return;
+      closeDesignPanel();
+    });
+    if (window.api && typeof window.api.onDesignPrefs === 'function') {
+      window.api.onDesignPrefs((prefs) => setDesignPrefs(prefs, { persist: true, notify: false }));
+    }
+    syncDesignPrefsToMain();
   }
 
   // Shared preferences are stored in localStorage under the common app
@@ -7706,7 +8152,15 @@
   function handleStorageSync(e) {
     if (!e || !e.key) return;
     if (e.key === THEME_KEY) {
-      applyTheme(e.newValue === 'dark' ? 'dark' : 'light');
+      applyAppearance(e.newValue === 'dark' ? 'dark' : 'light');
+    } else if (e.key === DESIGN_KEY) {
+      applyDesign(e.newValue || 'reading-room');
+    } else if (e.key === ACCENT_KEY) {
+      applyAccentTheme(e.newValue || 'navy');
+    } else if (e.key === BACKDROP_KEY) {
+      loadBackdropPrefs();
+      applyBackdrop();
+      renderBackdropOptions();
     } else if (e.key === FLOAT_PALETTE_KEY) {
       loadFloatPalette();
       syncColorUI();
@@ -7756,7 +8210,7 @@
     if (window.api && window.api.platform) {
       document.body.classList.add(`platform-${window.api.platform}`);
     }
-    initTheme();
+    initDesignStudio();
     try {
       state.sidebarCollapsed = localStorage.getItem(SIDEBAR_KEY) === '1';
     } catch (_) {
@@ -7845,6 +8299,11 @@
         notebookHoldActive: !!notebookHoldTimer,
         notebookAppending,
       }),
+      getDesignPrefs: () => currentDesignPrefs(),
+      setDesignPrefs: (prefs) => setDesignPrefs(prefs),
+      openDesignPanel: () => openDesignPanel(),
+      closeDesignPanel: () => closeDesignPanel(),
+      isDesignPanelOpen: () => designPanelOpen,
       getToolSettings: () => ({
         tool: state.tool,
         sizes: { ...state.sizes },
@@ -8162,7 +8621,7 @@
         fileKindText: fileKindEl.textContent,
         addPageHidden: btnAddPage.hidden,
         homeVisible: !document.body.classList.contains('has-document'),
-        settingsDisabled: btnToolSettings.disabled,
+        settingsDisabled: btnSize.disabled,
         settingsOpen: state.settingsOpen,
         settingsPanelHidden: settingsPanel.hidden,
       }),

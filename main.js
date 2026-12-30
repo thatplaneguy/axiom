@@ -11,6 +11,107 @@ const APP_SCHEME = 'app';
 const APP_HOST = 'bundle';
 const IS_SMOKE = process.env.SMOKE_TEST === '1';
 
+// App-wide design preferences. Each window applies the same values (persisted
+// in the renderer's localStorage) and syncs them here so the native menu can
+// show radio checks and broadcast menu picks to every open window.
+const DESIGN_STYLES = [
+  { id: 'reading-room', label: 'Reading Room' },
+  { id: 'blueprint', label: 'Blueprint' },
+  { id: 'blackboard', label: 'Blackboard' },
+  { id: 'manuscript', label: 'Manuscript' },
+];
+// Curated canvas backdrop presets per design (mirrors app/renderer.js).
+const BACKDROP_PRESETS = {
+  'reading-room': [
+    { id: 'default', label: 'Default' },
+    { id: 'parchment', label: 'Parchment' },
+    { id: 'cork', label: 'Cork' },
+    { id: 'sage', label: 'Sage' },
+    { id: 'slate', label: 'Slate' },
+    { id: 'ink', label: 'Ink' },
+  ],
+  blueprint: [
+    { id: 'default', label: 'Default' },
+    { id: 'paper', label: 'Paper' },
+    { id: 'mist', label: 'Mist' },
+    { id: 'dove', label: 'Dove' },
+    { id: 'slate', label: 'Slate' },
+    { id: 'midnight', label: 'Midnight' },
+  ],
+  blackboard: [
+    { id: 'default', label: 'Default' },
+    { id: 'board', label: 'Board' },
+    { id: 'slate', label: 'Slate' },
+    { id: 'cream', label: 'Cream' },
+    { id: 'pewter', label: 'Pewter' },
+    { id: 'night', label: 'Night' },
+  ],
+  manuscript: [
+    { id: 'default', label: 'Default' },
+    { id: 'cream', label: 'Cream' },
+    { id: 'bone', label: 'Bone' },
+    { id: 'dove', label: 'Dove' },
+    { id: 'charcoal', label: 'Charcoal' },
+    { id: 'ink', label: 'Ink' },
+  ],
+};
+const ACCENT_THEMES = [
+  { id: 'navy', label: 'Navy' },
+  { id: 'cobalt', label: 'Cobalt' },
+  { id: 'vermilion', label: 'Vermilion' },
+  { id: 'forest', label: 'Forest' },
+  { id: 'plum', label: 'Plum' },
+  { id: 'graphite', label: 'Graphite' },
+];
+const APPEARANCE_MODES = [
+  { id: 'light', label: 'Light' },
+  { id: 'dark', label: 'Dark' },
+];
+let designPrefs = { design: 'reading-room', mode: 'light', theme: 'navy', backdrop: 'default' };
+
+function sanitizeDesignPrefs(patch, base) {
+  const b = base || designPrefs;
+  const p = patch && typeof patch === 'object' ? patch : {};
+  const pick = (value, list, fallback) =>
+    list.some((x) => x.id === value) ? value : fallback;
+  const design = pick(p.design, DESIGN_STYLES, b.design || 'reading-room');
+  const presets = BACKDROP_PRESETS[design] || BACKDROP_PRESETS['reading-room'];
+  // A backdrop belongs to one design; when the design changes without an
+  // explicit backdrop the new design starts on its own default.
+  const rawBackdrop = p.backdrop !== undefined ? p.backdrop : p.design !== undefined ? 'default' : b.backdrop;
+  return {
+    design,
+    mode: pick(p.mode, APPEARANCE_MODES, b.mode || 'light'),
+    theme: pick(p.theme, ACCENT_THEMES, b.theme || 'navy'),
+    backdrop: pick(rawBackdrop, presets, 'default'),
+  };
+}
+
+function sameDesignPrefs(a, b) {
+  return (
+    !!a &&
+    !!b &&
+    a.design === b.design &&
+    a.mode === b.mode &&
+    a.theme === b.theme &&
+    a.backdrop === b.backdrop
+  );
+}
+
+function broadcastDesignPrefs() {
+  for (const win of openWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('design:set', { ...designPrefs });
+  }
+}
+
+function setDesignPrefsFromMenu(patch) {
+  const next = sanitizeDesignPrefs(patch, designPrefs);
+  if (sameDesignPrefs(next, designPrefs)) return;
+  designPrefs = next;
+  buildMenu();
+  broadcastDesignPrefs();
+}
+
 // Keep everything the app writes (library, notebooks, thumbnails, Chromium's
 // profile/caches) inside the project workspace rather than ~/Library.
 function resolveProjectRoot() {
@@ -729,6 +830,8 @@ function buildMenu() {
             submenu: [
               { role: 'about' },
               { type: 'separator' },
+              { label: 'Settings…', accelerator: 'Cmd+,', click: () => sendCommand('design-menu') },
+              { type: 'separator' },
               { role: 'hide' },
               { role: 'hideOthers' },
               { role: 'unhide' },
@@ -783,6 +886,7 @@ function buildMenu() {
       submenu: [
         { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: () => sendCommand('zoom-in') },
         { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoom-out') },
+        { label: 'Actual Size', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-actual') },
         { label: 'Fit Width', accelerator: 'CmdOrCtrl+0', click: () => sendCommand('fit-width') },
         { label: 'Fit Page', accelerator: 'Shift+CmdOrCtrl+0', click: () => sendCommand('fit-page') },
         { label: 'Toggle Page Thumbnails', accelerator: 'CmdOrCtrl+\\', click: () => sendCommand('toggle-sidebar') },
@@ -794,6 +898,77 @@ function buildMenu() {
         ...(app.isPackaged
           ? []
           : [{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }]),
+      ],
+    },
+    {
+      label: 'Pages',
+      submenu: [
+        { label: 'Insert Blank Page Before Current', click: () => sendCommand('page-insert-before') },
+        { label: 'Insert Blank Page After Current', click: () => sendCommand('page-insert-after') },
+        { type: 'separator' },
+        { label: 'Select Pages…', click: () => sendCommand('page-select') },
+        { label: 'Rotate Page Clockwise', accelerator: 'CmdOrCtrl+]', click: () => sendCommand('page-rotate-cw') },
+        { label: 'Rotate Page Counter-Clockwise', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('page-rotate-ccw') },
+        { type: 'separator' },
+        { label: 'Extract Page as PDF…', click: () => sendCommand('page-extract') },
+        { label: 'Delete Page…', click: () => sendCommand('page-delete') },
+        { type: 'separator' },
+        { label: 'Clear Ink on Current Page', click: () => sendCommand('page-clear-ink') },
+      ],
+    },
+    {
+      label: 'Design',
+      submenu: [
+        {
+          label: 'Design Style',
+          submenu: DESIGN_STYLES.map((d) => ({
+            label: d.label,
+            type: 'radio',
+            checked: designPrefs.design === d.id,
+            click: () => setDesignPrefsFromMenu({ design: d.id }),
+          })),
+        },
+        {
+          label: 'Appearance',
+          submenu: [
+            ...APPEARANCE_MODES.map((m) => ({
+              label: m.label,
+              type: 'radio',
+              checked: designPrefs.mode === m.id,
+              click: () => setDesignPrefsFromMenu({ mode: m.id }),
+            })),
+            { type: 'separator' },
+            {
+              label: designPrefs.mode === 'dark' ? 'Switch to Light' : 'Switch to Dark',
+              accelerator: 'Shift+Cmd+D',
+              click: () => sendCommand('toggle-appearance'),
+            },
+          ],
+        },
+        {
+          label: 'Theme',
+          submenu: ACCENT_THEMES.map((t) => ({
+            label: t.label,
+            type: 'radio',
+            checked: designPrefs.theme === t.id,
+            click: () => setDesignPrefsFromMenu({ theme: t.id }),
+          })),
+        },
+        {
+          label: 'Canvas Backdrop',
+          submenu: (BACKDROP_PRESETS[designPrefs.design] || BACKDROP_PRESETS['reading-room']).map((p) => ({
+            label: p.label,
+            type: 'radio',
+            checked: (designPrefs.backdrop || 'default') === p.id,
+            click: () => setDesignPrefsFromMenu({ backdrop: p.id }),
+          })),
+        },
+        ...(isMac
+          ? []
+          : [
+              { type: 'separator' },
+              { label: 'Design Settings…', accelerator: 'CmdOrCtrl+,', click: () => sendCommand('design-menu') },
+            ]),
       ],
     },
     ...(isMac
@@ -856,6 +1031,15 @@ async function openPdfInNewWindow() {
 }
 
 function registerIpc() {
+  // Renderers persist preferences in localStorage and report the active
+  // combination so the Design menu's radio items stay in sync across windows.
+  ipcMain.on('design:sync', (_event, prefs) => {
+    const next = sanitizeDesignPrefs(prefs, designPrefs);
+    if (sameDesignPrefs(next, designPrefs)) return;
+    designPrefs = next;
+    buildMenu();
+  });
+
   ipcMain.handle('pdf:open', async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const result = await pickPdfFile(win);

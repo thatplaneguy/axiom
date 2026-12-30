@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { BrowserWindow } = require('electron');
+const { BrowserWindow, Menu } = require('electron');
 const { PDFDocument, PDFName, StandardFonts, rgb, degrees } = require('@cantoo/pdf-lib');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -680,11 +680,13 @@ async function run(win) {
     out.restoredSlot0 = document.querySelector('#color-group .color-slot[data-slot="0"]').classList.contains('is-active');
     out.stored = JSON.parse(localStorage.getItem('pdfAnnotator.floatPalette') || 'null');
 
-    const slider = document.querySelector('#size-slider');
+    document.querySelector('#btn-size').click();
+    const slider = document.querySelector('#setting-thickness');
     slider.value = '4.5';
     slider.dispatchEvent(new Event('input', { bubbles: true }));
     out.fineSize = window.__annotator.getState().sizes.fineliner;
     out.sizeLabel = document.querySelector('#size-value').textContent;
+    document.querySelector('#settings-close').click();
 
     const press = (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
     press('h');
@@ -884,11 +886,11 @@ async function run(win) {
     out.fitWasCleared = window.__annotator.getState().fitMode === false;
     document.querySelector('#btn-zoom-out').click();
     out.zoomedOut = window.__annotator.getState().zoom;
-    document.querySelector('#btn-fit').click();
+    document.querySelector('#zoom-menu [data-zoom="fit-width"]').click();
     const s = window.__annotator.getState();
     out.fitZoom = s.zoom;
     out.fitMode = s.fitMode;
-    out.fitActive = document.querySelector('#btn-fit').classList.contains('is-active');
+    out.fitActive = s.fitMode && s.fitKind === 'width';
     out.labelFit = document.querySelector('#zoom-label').textContent;
     return out;
   });
@@ -933,7 +935,7 @@ async function run(win) {
     JSON.stringify(zoomOutCrisp)
   );
   await ev(() => {
-    document.querySelector('#btn-fit').click();
+    document.querySelector('#zoom-menu [data-zoom="fit-width"]').click();
   });
   await waitReady(1);
   const zoomRestored = await ev(() => window.__annotator.getState().fitMode);
@@ -955,30 +957,33 @@ async function run(win) {
         fitKind: st.fitKind,
         g: g && { left: g.left, top: g.top, width: g.width, height: g.height, bottom: g.top + g.height, right: g.left + g.width },
         vr: { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom, width: vr.width, height: vr.height },
-        activeWidth: document.querySelector('#btn-fit').classList.contains('is-active'),
-        activePage: document.querySelector('#btn-fit-page').classList.contains('is-active'),
+        activeWidth: st.fitMode && st.fitKind === 'width',
+        activePage: st.fitMode && st.fitKind === 'page',
         label: document.querySelector('#zoom-label').textContent,
       };
     };
-    const btnWidthText = document.querySelector('#btn-fit').textContent.trim();
-    const btnPageText = document.querySelector('#btn-fit-page').textContent.trim();
-    const btnPageTitle = document.querySelector('#btn-fit-page').title;
+    const widthItem = document.querySelector('#zoom-menu [data-zoom="fit-width"]');
+    const pageItem = document.querySelector('#zoom-menu [data-zoom="fit-page"]');
+    const btnWidthText = widthItem.querySelector('span').textContent.trim();
+    const btnPageText = pageItem.querySelector('span').textContent.trim();
+    const btnPageTitle = pageItem.textContent.trim();
     // Start from a canonical position (top of page 1) so the width-fit
     // measurement below is not skewed by wherever the previous test scrolled.
     window.__annotator.scrollToPage(1);
-    document.querySelector('#btn-fit').click();
+    const pick = (id) => document.querySelector(`#zoom-menu [data-zoom="${id}"]`).click();
+    pick('fit-width');
     await wait(450);
     const width = snap();
-    document.querySelector('#btn-fit-page').click();
+    pick('fit-page');
     await wait(450);
     const page = snap();
-    document.querySelector('#btn-fit').click();
+    pick('fit-width');
     await wait(450);
     const widthAgain = snap();
     window.__annotator.runMenuCommand('fit-page');
     await wait(450);
     const menuPage = snap();
-    document.querySelector('#btn-fit').click();
+    pick('fit-width');
     await wait(450);
     const restored = snap();
     return { width, page, widthAgain, menuPage, restored, btnWidthText, btnPageText, btnPageTitle };
@@ -991,7 +996,7 @@ async function run(win) {
     f.g.left >= f.vr.left - 1 &&
     f.g.right <= f.vr.right + 1;
   record(
-    'Fit to Page fits the whole sheet inside the window in normal view (Width button, Page button, and View → Fit Page menu command; active states and labels follow)',
+    'Fit to Page fits the whole sheet inside the window in normal view (zoom menu Fit Width / Fit Page items and View → Fit Page menu command; active states follow)',
     fitPageUi.width.fitMode === true &&
       fitPageUi.width.fitKind === 'width' &&
       fitPageUi.width.activeWidth === true &&
@@ -1015,9 +1020,8 @@ async function run(win) {
       Math.abs(fitPageUi.menuPage.zoom - fitPageUi.page.zoom) < 0.01 &&
       fitPageUi.restored.fitKind === 'width' &&
       fitPageUi.restored.activeWidth === true &&
-      fitPageUi.btnWidthText === 'Width' &&
-      fitPageUi.btnPageText === 'Page' &&
-      /Fit whole page/i.test(fitPageUi.btnPageTitle) &&
+      fitPageUi.btnWidthText === 'Fit Width' &&
+      fitPageUi.btnPageText === 'Fit Page' &&
       /⇧⌘0/.test(fitPageUi.btnPageTitle),
     JSON.stringify(fitPageUi)
   );
@@ -1296,7 +1300,9 @@ async function run(win) {
     await p3;
     res.afterClear = window.__annotator.getStrokeCount(1);
     res.dirtyAfterClear = window.__annotator.getState().dirty;
-    res.clearDisabled = document.querySelector('#btn-clear').disabled;
+    document.querySelector('#btn-pages').click();
+    res.clearDisabled = document.querySelector('#pages-menu [data-page-action="clear-ink"]').disabled;
+    document.querySelector('#btn-pages').click();
     window.__annotator.undo();
     res.afterUndo = window.__annotator.getStrokeCount(1);
     res.redoAfterUndo = window.__annotator.getState().redo;
@@ -3397,7 +3403,7 @@ async function run(win) {
     window.__annotator.setTool('pen');
     window.__annotator.setToolSize(2);
     window.__annotator.setStabilization('pen', 35);
-    const btn = document.querySelector('#btn-tool-settings');
+    const btn = document.querySelector('#btn-size');
     const out = { exists: !!btn && !btn.disabled };
     btn.click();
     await new Promise((r) => setTimeout(r, 60));
@@ -4729,7 +4735,7 @@ async function run(win) {
       size: state().sizes.fineliner,
       penSize: state().sizes.pen,
       menu: menuInfo('fineliner'),
-      mainSlider: document.querySelector('#size-slider').value,
+      mainSlider: document.querySelector('#setting-thickness').value,
     };
 
     out.hlClick = click('#float-bar .float-tool[data-tool="highlighter"]');
@@ -4757,7 +4763,7 @@ async function run(win) {
       size: state().sizes.pen,
       fineSize: state().sizes.fineliner,
       menu: menuInfo('pen'),
-      mainSlider: document.querySelector('#size-slider').value,
+      mainSlider: document.querySelector('#setting-thickness').value,
       mainValueText: document.querySelector('#size-value').textContent,
       viewSizeText: window.__annotator.getViewModeState().floatSizeText,
       barWidthBefore: out.penMenu.bar.right - out.penMenu.bar.left,
@@ -5337,7 +5343,7 @@ async function run(win) {
   const fsBefore = await ev(() => window.__annotator.getViewModeState());
   const fsEnter = await ev(async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    document.querySelector('#btn-fullscreen').click();
+    window.__annotator.runMenuCommand('fullscreen-view');
     await wait(220);
     const st = window.__annotator.getViewModeState();
     const g1 = window.__annotator.getPageGeometry(1);
@@ -5364,7 +5370,7 @@ async function run(win) {
         height: ebr.height,
       },
       fbHidden: document.querySelector('#float-bar').hidden,
-      btnFullscreenActive: document.querySelector('#btn-fullscreen').classList.contains('is-active'),
+      toolbarBtnGone: !document.querySelector('#btn-fullscreen') && !document.querySelector('#btn-find') && !document.querySelector('#btn-clear'),
     };
   });
   record(
@@ -5383,7 +5389,7 @@ async function run(win) {
       fsEnter.st.floatBarHidden === true &&
       fsEnter.st.exitFullscreenHidden === false &&
       fsEnter.fbHidden === true &&
-      fsEnter.btnFullscreenActive === true &&
+      fsEnter.toolbarBtnGone === true &&
       Math.abs(fsEnter.viewer.left) <= 1 &&
       Math.abs(fsEnter.viewer.width - fsEnter.innerWidth) <= 1 &&
       fsEnter.g1 &&
@@ -7121,9 +7127,11 @@ async function run(win) {
     fireThumb(t1, 'drop', r1t.top + 2);
     fireThumb(t3, 'dragend');
     await waitDoc(3);
+    await waitFor(() => window.__annotator.getStrokeCount(1) === 0 && window.__annotator.getStrokeCount(2) === 1 && !window.__annotator.getPageOpsState().busy);
     const afterDrag = [1, 2, 3].map((n) => window.__annotator.getStrokeCount(n));
     const okHook = await window.__annotator.movePage(2, 0);
     await waitDoc(3);
+    await waitFor(() => window.__annotator.getStrokeCount(1) === 1 && window.__annotator.getStrokeCount(2) === 0 && !window.__annotator.getPageOpsState().busy);
     const afterHook = [1, 2, 3].map((n) => window.__annotator.getStrokeCount(n));
 
     // Inserting after a rotated page creates a blank page with the same orientation/size.
@@ -7225,7 +7233,7 @@ async function run(win) {
   record(
     'pages dropdown groups insert/select/rotate/delete/extract actions, sits inside the viewport and inserts blank pages that match the source size',
     pageOpsRes.open.open &&
-      pageOpsRes.open.items.join(',') === 'insert-before,insert-after,select-pages,rotate-cw,rotate-ccw,delete,extract' &&
+      pageOpsRes.open.items.join(',') === 'insert-before,insert-after,select-pages,rotate-cw,rotate-ccw,delete,extract,clear-ink' &&
       pageOpsRes.open.inViewport &&
       pageOpsRes.open.tip &&
       pageOpsRes.open.btnExpanded === 'true' &&
@@ -7423,7 +7431,7 @@ async function run(win) {
       clearOfRail: tr.right <= rail.left + 1,
       vertical: tr.height > tr.width,
     };
-    const btnFindDisabled = document.querySelector('#btn-find').disabled;
+    const btnFindDisabled = !document.querySelector('#btn-find');
     const btnPagesDisabled = document.querySelector('#btn-pages').disabled;
     await window.__annotator.exitPresentation();
     await wait(300);
@@ -7505,7 +7513,7 @@ async function run(win) {
     JSON.stringify({ toast: presentationRot.toastInfo, normal: presentationRot.normalToast })
   );
   record(
-    'Rotate & Focus leaves page management untouched: page/find buttons disabled, ⌘F explains rather than opening search',
+    'Rotate & Focus leaves page management untouched: Pages disabled, Find lives only in the menu via ⌘F and explains rather than opening search',
     presentationRot.btnFindDisabled &&
       presentationRot.btnPagesDisabled &&
       presentationRot.findInPresentation.open === false &&
@@ -7968,13 +7976,13 @@ async function run(win) {
   );
 
   const themeBefore = await ev(() => document.body.classList.contains('theme-dark'));
-  await ev(() => document.querySelector('#btn-theme').click());
+  await ev(() => window.__annotator.runMenuCommand('toggle-appearance'));
   await sleep(280);
   const themeAfterA = {
     w1: await ev(() => document.body.classList.contains('theme-dark')),
     w6: await evOn(w6, () => document.body.classList.contains('theme-dark')),
   };
-  await evOn(w6, () => document.querySelector('#btn-theme').click());
+  await evOn(w6, () => window.__annotator.runMenuCommand('toggle-appearance'));
   await sleep(280);
   const themeAfterB = {
     w1: await ev(() => document.body.classList.contains('theme-dark')),
@@ -8020,6 +8028,824 @@ async function run(win) {
       folderSeenInW6 === true &&
       folderGoneInW6 === true,
     JSON.stringify({ folderRes: folderRes && folderRes.folder ? folderRes.folder.id : folderRes, folderSeenInW6, folderGoneInW6 })
+  );
+
+  // (6b) Redesigned chrome: lean titlebar, labelled toolbar pills, home
+  // creator cards, and popovers anchored directly under their own triggers.
+  const chromeUi = await ev(async () => {
+    const settle = () => {
+      if (document.getAnimations) document.getAnimations().forEach((a) => { try { a.finish(); } catch (_) {} });
+    };
+    const t = (sel) => document.querySelector(sel);
+    const titleIds = Array.from(t('.titlebar-actions').children).map((el) => el.id);
+    const removedTitlebar = ['btn-design', 'btn-theme', 'btn-open'].filter((id) => t('#' + id));
+    const removedToolbar = ['btn-fit', 'btn-fit-page', 'size-slider', 'btn-tool-settings', 'btn-find', 'btn-fullscreen', 'btn-clear'].filter((id) => t('#' + id));
+    const presentPills = ['btn-size', 'btn-pages', 'btn-zoom-menu', 'btn-present'].every((id) => {
+      const el = t('#' + id);
+      const r = el && el.getBoundingClientRect();
+      return !!el && r.width > 0 && r.height > 0;
+    });
+
+    const zoomTrigger = t('#btn-zoom-menu');
+    const ztr = zoomTrigger.getBoundingClientRect();
+    zoomTrigger.click();
+    settle();
+    const zoomMenu = t('#zoom-menu');
+    const zmr = zoomMenu.getBoundingClientRect();
+    const zoomItems = Array.from(zoomMenu.querySelectorAll('[data-zoom] span')).map((el) => el.textContent.trim());
+    const zoomAnchor = {
+      open: zoomMenu.hidden === false,
+      gap: +(zmr.top - ztr.bottom).toFixed(2),
+      leftDelta: +(zmr.left - ztr.left).toFixed(2),
+      within: zmr.left >= 0 && zmr.top >= 0 && zmr.right <= window.innerWidth + 1 && zmr.bottom <= window.innerHeight + 1,
+    };
+    zoomTrigger.click();
+    const zoomClosed = zoomMenu.hidden;
+
+    const pagesTrigger = t('#btn-pages');
+    const ptr = pagesTrigger.getBoundingClientRect();
+    pagesTrigger.click();
+    settle();
+    const pagesMenu = t('#pages-menu');
+    const pmr = pagesMenu.getBoundingClientRect();
+    const pagesActions = Array.from(pagesMenu.querySelectorAll('[data-page-action]')).map((el) => el.dataset.pageAction);
+    const pagesAnchor = {
+      open: pagesMenu.hidden === false,
+      gap: +(pmr.top - ptr.bottom).toFixed(2),
+      leftDelta: +(pmr.left - ptr.left).toFixed(2),
+      within: pmr.left >= 0 && pmr.top >= 0 && pmr.right <= window.innerWidth + 1 && pmr.bottom <= window.innerHeight + 1,
+    };
+    pagesTrigger.click();
+
+    const sizeTrigger = t('#btn-size');
+    const str = sizeTrigger.getBoundingClientRect();
+    sizeTrigger.click();
+    settle();
+    const settingsPanel = t('#settings-panel');
+    const spr = settingsPanel.getBoundingClientRect();
+    const settingsAnchor = {
+      open: settingsPanel.hidden === false,
+      gap: +(spr.top - str.bottom).toFixed(2),
+      leftDelta: +(spr.left - str.left).toFixed(2),
+      within: spr.left >= 0 && spr.top >= 0 && spr.right <= window.innerWidth + 1 && spr.bottom <= window.innerHeight + 1,
+    };
+    sizeTrigger.click();
+
+    const focusLabel = t('#btn-present').textContent.trim();
+    const pagesLabel = t('#btn-pages').textContent.trim();
+    return {
+      titleIds,
+      removedTitlebar,
+      removedToolbar,
+      presentPills,
+      zoomItems,
+      zoomAnchor,
+      zoomClosed,
+      pagesActions,
+      pagesAnchor,
+      settingsAnchor,
+      focusLabel,
+      pagesLabel,
+    };
+  });
+  record(
+    'titlebar stripped to Export; toolbar has size / Pages / zoom / Focus pills; Find, Fullscreen, clear ink and fit controls live only in menus',
+    chromeUi.titleIds.join(',') === 'btn-export' &&
+      chromeUi.removedTitlebar.length === 0 &&
+      chromeUi.removedToolbar.length === 0 &&
+      chromeUi.presentPills === true &&
+      chromeUi.focusLabel === 'Focus' &&
+      chromeUi.pagesLabel === 'Pages' &&
+      chromeUi.zoomItems.join(',') === 'Fit Width,Fit Page,50%,75%,100%,125%,150%,200%' &&
+      chromeUi.pagesActions.includes('clear-ink'),
+    JSON.stringify({ titleIds: chromeUi.titleIds, removedTitlebar: chromeUi.removedTitlebar, removedToolbar: chromeUi.removedToolbar, pills: chromeUi.presentPills, zoomItems: chromeUi.zoomItems, pagesActions: chromeUi.pagesActions })
+  );
+  record(
+    'zoom menu, Pages menu and size popover each open directly beneath their own trigger, clamped inside the window',
+    chromeUi.zoomAnchor.open &&
+      Math.abs(chromeUi.zoomAnchor.gap - 6) <= 1.5 &&
+      Math.abs(chromeUi.zoomAnchor.leftDelta) <= 1.5 &&
+      chromeUi.zoomAnchor.within &&
+      chromeUi.zoomClosed &&
+      chromeUi.pagesAnchor.open &&
+      Math.abs(chromeUi.pagesAnchor.gap - 6) <= 1.5 &&
+      Math.abs(chromeUi.pagesAnchor.leftDelta) <= 1.5 &&
+      chromeUi.pagesAnchor.within &&
+      chromeUi.settingsAnchor.open &&
+      Math.abs(chromeUi.settingsAnchor.gap - 7) <= 1.5 &&
+      Math.abs(chromeUi.settingsAnchor.leftDelta) <= 1.5 &&
+      chromeUi.settingsAnchor.within,
+    JSON.stringify({ zoom: chromeUi.zoomAnchor, pages: chromeUi.pagesAnchor, settings: chromeUi.settingsAnchor })
+  );
+
+  const creatorCards = await evOn(w6, () => {
+    const cards = Array.from(document.querySelectorAll('#creator-row .creator-card'));
+    return {
+      ids: cards.map((c) => c.id),
+      labels: cards.map((c) => c.querySelector('strong').textContent.trim()),
+      insideHome: !!document.querySelector('#home #creator-row'),
+      actionsGone: !document.querySelector('.home-actions'),
+      topRightOpenGone: !document.querySelector('.titlebar-actions #btn-open'),
+    };
+  });
+  record(
+    'home replaces the top-right action buttons with creator cards for Open PDF, New notebook and New folder',
+    creatorCards.ids.join(',') === 'btn-open-home,btn-new-notebook,btn-new-folder' &&
+      creatorCards.labels.join(',') === 'Open PDF,New notebook,New folder' &&
+      creatorCards.insideHome &&
+      creatorCards.actionsGone &&
+      creatorCards.topRightOpenGone,
+    JSON.stringify(creatorCards)
+  );
+
+  // The centred Design sheet is opened from Axiom → Settings… (⌘,).
+  const designPanelUi = await ev(async () => {
+    const prePanel = document.querySelector('#design-panel');
+    const closedBefore = prePanel.hidden;
+    window.__annotator.runMenuCommand('design-menu');
+    if (document.getAnimations) document.getAnimations().forEach((a) => { try { a.finish(); } catch (_) {} });
+    const panel = document.querySelector('#design-panel');
+    const r = panel.getBoundingClientRect();
+    const counts = {
+      designs: panel.querySelectorAll('#design-options .design-option').length,
+      appearances: panel.querySelectorAll('#appearance-options .appearance-option').length,
+      themes: panel.querySelectorAll('#theme-options .theme-option').length,
+      backdrops: panel.querySelectorAll('#backdrop-options .backdrop-option').length,
+    };
+    return {
+      closedBefore,
+      open: window.__annotator.isDesignPanelOpen(),
+      hidden: panel.hidden,
+      position: getComputedStyle(panel).position,
+      centered: Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) <= 2,
+      belowTitlebar: r.top >= 60 && r.top < 130,
+      counts,
+      labels: Array.from(panel.querySelectorAll('#design-options .design-option strong')).map((e) => e.textContent),
+      before: window.__annotator.getDesignPrefs(),
+      homeVisible: window.__annotator.getToolbarState().homeVisible,
+    };
+  });
+  record(
+    'Settings… / ⌘, opens a centred Design sheet with 4 designs, 2 appearances, 6 themes and 6 backdrop presets (Reading Room default)',
+    designPanelUi.closedBefore === true &&
+      designPanelUi.open === true &&
+      designPanelUi.hidden === false &&
+      designPanelUi.position === 'fixed' &&
+      designPanelUi.centered &&
+      designPanelUi.belowTitlebar &&
+      designPanelUi.counts.designs === 4 &&
+      designPanelUi.counts.appearances === 2 &&
+      designPanelUi.counts.themes === 6 &&
+      designPanelUi.counts.backdrops === 6 &&
+      designPanelUi.labels.join(',') === 'Reading Room,Blueprint,Blackboard,Manuscript' &&
+      designPanelUi.before.design === 'reading-room' &&
+      designPanelUi.before.mode === 'light' &&
+      designPanelUi.before.theme === 'navy' &&
+      designPanelUi.before.backdrop === 'default',
+    JSON.stringify(designPanelUi)
+  );
+
+  // Blackboard: ivory exercise book in light, slate chalkboard in dark.
+  const blackboardLight = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#design-options [data-design="blackboard"]').click();
+    const cs = getComputedStyle(document.body);
+    const ws = getComputedStyle(document.querySelector('#workspace'));
+    return {
+      design: document.body.dataset.design,
+      paper: cs.getPropertyValue('--paper').trim(),
+      accent: cs.getPropertyValue('--accent').trim(),
+      radius: cs.getPropertyValue('--radius-m').trim(),
+      workspaceGrid: ws.backgroundImage,
+      checked: panel.querySelector('[data-design="blackboard"]').getAttribute('aria-checked'),
+      readingChecked: panel.querySelector('[data-design="reading-room"]').getAttribute('aria-checked'),
+      stored: localStorage.getItem('pdfAnnotator.design'),
+      label: document.querySelector('#design-current-label').textContent,
+      prefs: window.__annotator.getDesignPrefs(),
+      backdropIds: Array.from(panel.querySelectorAll('#backdrop-options .backdrop-option')).map((b) => b.dataset.backdrop),
+      themeHidden: document.querySelector('#theme-section').hidden,
+    };
+  });
+  await sleep(300);
+  const blackboardOther = await evOn(w6, () => {
+    const cs = getComputedStyle(document.body);
+    return {
+      design: document.body.dataset.design,
+      paper: cs.getPropertyValue('--paper').trim(),
+      stored: localStorage.getItem('pdfAnnotator.design'),
+    };
+  });
+  record(
+    'Blackboard (light) is an ivory exercise book with graph grid and red margin accent; persists and syncs live to the other window',
+    blackboardLight.design === 'blackboard' &&
+      blackboardLight.paper === '#f5f2e7' &&
+      blackboardLight.accent === '#a63a2e' &&
+      blackboardLight.radius === '6px' &&
+      /gradient/.test(blackboardLight.workspaceGrid) &&
+      blackboardLight.checked === 'true' &&
+      blackboardLight.readingChecked === 'false' &&
+      blackboardLight.stored === 'blackboard' &&
+      blackboardLight.label === 'Blackboard' &&
+      blackboardLight.prefs.design === 'blackboard' &&
+      blackboardLight.backdropIds.join(',') === 'default,board,slate,cream,pewter,night' &&
+      blackboardLight.themeHidden === true &&
+      blackboardOther.design === 'blackboard' &&
+      blackboardOther.paper === '#f5f2e7' &&
+      blackboardOther.stored === 'blackboard',
+    JSON.stringify({ blackboardLight, blackboardOther })
+  );
+
+  const blackboardDark = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#appearance-options [data-mode="dark"]').click();
+    const cs = getComputedStyle(document.body);
+    const ws = getComputedStyle(document.querySelector('#workspace'));
+    return {
+      dark: document.body.classList.contains('theme-dark'),
+      paper: cs.getPropertyValue('--paper').trim(),
+      accent: cs.getPropertyValue('--accent').trim(),
+      workspaceGrid: ws.backgroundImage,
+      stored: localStorage.getItem('pdfAnnotator.theme'),
+      checked: panel.querySelector('[data-mode="dark"]').getAttribute('aria-checked'),
+      lightChecked: panel.querySelector('[data-mode="light"]').getAttribute('aria-checked'),
+      brandColor: getComputedStyle(document.querySelector('#chrome .brand-mark')).color,
+      prefs: window.__annotator.getDesignPrefs(),
+    };
+  });
+  await sleep(300);
+  const blackboardDarkOther = await evOn(w6, () => ({
+    dark: document.body.classList.contains('theme-dark'),
+    paper: getComputedStyle(document.body).getPropertyValue('--paper').trim(),
+    brandColor: getComputedStyle(document.querySelector('#chrome .brand-mark')).color,
+  }));
+  record(
+    'Blackboard (dark) is a slate chalkboard with chalk-yellow accent, the logo A stays white, and the dark mode syncs to the other window',
+    blackboardDark.dark === true &&
+      blackboardDark.paper === '#22271f' &&
+      blackboardDark.accent === '#f2d06b' &&
+      /gradient/.test(blackboardDark.workspaceGrid) &&
+      blackboardDark.stored === 'dark' &&
+      blackboardDark.checked === 'true' &&
+      blackboardDark.lightChecked === 'false' &&
+      blackboardDark.brandColor === 'rgb(255, 255, 255)' &&
+      blackboardDark.prefs.mode === 'dark' &&
+      blackboardDarkOther.dark === true &&
+      blackboardDarkOther.paper === '#22271f' &&
+      blackboardDarkOther.brandColor === 'rgb(255, 255, 255)',
+    JSON.stringify({ blackboardDark, blackboardDarkOther })
+  );
+
+  // Manuscript: printed maths paper with hairline rules and red accents.
+  const manuscriptDark = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#design-options [data-design="manuscript"]').click();
+    const cs = getComputedStyle(document.body);
+    return {
+      design: document.body.dataset.design,
+      paper: cs.getPropertyValue('--paper').trim(),
+      accent: cs.getPropertyValue('--accent').trim(),
+      radius: cs.getPropertyValue('--radius-m').trim(),
+      brandColor: getComputedStyle(document.querySelector('#chrome .brand-mark')).color,
+      label: document.querySelector('#design-current-label').textContent,
+      prefs: window.__annotator.getDesignPrefs(),
+      backdropIds: Array.from(panel.querySelectorAll('#backdrop-options .backdrop-option')).map((b) => b.dataset.backdrop),
+      themeHidden: document.querySelector('#theme-section').hidden,
+    };
+  });
+  const manuscriptLight = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#appearance-options [data-mode="light"]').click();
+    const cs = getComputedStyle(document.body);
+    return {
+      dark: document.body.classList.contains('theme-dark'),
+      paper: cs.getPropertyValue('--paper').trim(),
+      accent: cs.getPropertyValue('--accent').trim(),
+      storedMode: localStorage.getItem('pdfAnnotator.theme'),
+      storedDesign: localStorage.getItem('pdfAnnotator.design'),
+    };
+  });
+  await sleep(300);
+  const manuscriptOther = await evOn(w6, () => ({
+    design: document.body.dataset.design,
+    dark: document.body.classList.contains('theme-dark'),
+    paper: getComputedStyle(document.body).getPropertyValue('--paper').trim(),
+  }));
+  record(
+    'Manuscript is printed maths paper in dark (charcoal) and light (cream) with STIX serif tokens and red accents, syncing to the other window',
+    manuscriptDark.design === 'manuscript' &&
+      manuscriptDark.paper === '#191a1e' &&
+      manuscriptDark.accent === '#d46a6a' &&
+      manuscriptDark.radius === '2px' &&
+      manuscriptDark.brandColor === 'rgb(255, 255, 255)' &&
+      manuscriptDark.label === 'Manuscript' &&
+      manuscriptDark.prefs.design === 'manuscript' &&
+      manuscriptDark.prefs.mode === 'dark' &&
+      manuscriptDark.backdropIds.join(',') === 'default,cream,bone,dove,charcoal,ink' &&
+      manuscriptDark.themeHidden === true &&
+      manuscriptLight.dark === false &&
+      manuscriptLight.paper === '#fbfaf6' &&
+      manuscriptLight.accent === '#8a1515' &&
+      manuscriptLight.storedMode === 'light' &&
+      manuscriptLight.storedDesign === 'manuscript' &&
+      manuscriptOther.design === 'manuscript' &&
+      manuscriptOther.dark === false &&
+      manuscriptOther.paper === '#fbfaf6',
+    JSON.stringify({ manuscriptDark, manuscriptLight, manuscriptOther })
+  );
+
+  // Blueprint backdrop presets: six curated shades, grid tint adapting to the
+  // shade's luminance, persisted, and propagated to the other window.
+  const bdPresetList = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#design-options [data-design="blueprint"]').click();
+    const opts = Array.from(panel.querySelectorAll('#backdrop-options .backdrop-option'));
+    return {
+      ids: opts.map((b) => b.dataset.backdrop),
+      titles: opts.map((b) => b.title),
+      checked: opts.filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.backdrop),
+      themeVisible: !document.querySelector('#theme-section').hidden,
+    };
+  });
+  const bdMist = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#backdrop-options [data-backdrop="mist"]').click();
+    return {
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      gridline: document.body.style.getPropertyValue('--grid-line').trim(),
+      computed: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+      stored: localStorage.getItem('pdfAnnotator.backdrop'),
+      prefs: window.__annotator.getDesignPrefs(),
+      checked: panel.querySelector('[data-backdrop="mist"]').getAttribute('aria-checked'),
+      active: panel.querySelector('[data-backdrop="mist"]').classList.contains('is-active'),
+    };
+  });
+  await sleep(280);
+  const bdMistOther = await evOn(w6, () => ({
+    inline: document.body.style.getPropertyValue('--workspace').trim(),
+    computed: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+    checked: document.querySelector('#backdrop-options [data-backdrop="mist"]').getAttribute('aria-checked'),
+  }));
+  record(
+    'Blueprint offers six stacked canvas presets; choosing Mist tints the workspace and grid, persists, and syncs to the other window',
+    bdPresetList.ids.join(',') === 'default,paper,mist,dove,slate,midnight' &&
+      bdPresetList.titles.join(',') === 'Default,Paper,Mist,Dove,Slate,Midnight' &&
+      bdPresetList.checked.join(',') === 'default' &&
+      bdPresetList.themeVisible === true &&
+      bdMist.inline === '#dbe7f1' &&
+      bdMist.gridline === 'rgba(16, 41, 63, 0.09)' &&
+      bdMist.computed === 'rgb(219, 231, 241)' &&
+      JSON.parse(bdMist.stored).blueprint === 'mist' &&
+      bdMist.prefs.backdrop === 'mist' &&
+      bdMist.checked === 'true' &&
+      bdMist.active === true &&
+      bdMistOther.inline === '#dbe7f1' &&
+      bdMistOther.computed === 'rgb(219, 231, 241)' &&
+      bdMistOther.checked === 'true',
+    JSON.stringify({ bdPresetList, bdMist, bdMistOther })
+  );
+
+  const bdMidnight = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#backdrop-options [data-backdrop="midnight"]').click();
+    const defaultOpt = panel.querySelector('#backdrop-options [data-backdrop="default"]');
+    return {
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      gridline: document.body.style.getPropertyValue('--grid-line').trim(),
+      computed: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+      defaultSwatch: getComputedStyle(defaultOpt).getPropertyValue('--bd').trim(),
+      stored: JSON.parse(localStorage.getItem('pdfAnnotator.backdrop')),
+    };
+  });
+  record(
+    'a dark Blueprint backdrop (Midnight) switches the grid tint to a light line, and the Default swatch still shows the ice-blue design default',
+    bdMidnight.inline === '#16212b' &&
+      bdMidnight.gridline === 'rgba(220, 232, 240, 0.09)' &&
+      bdMidnight.computed === 'rgb(22, 33, 43)' &&
+      bdMidnight.defaultSwatch === '#e8f0f8' &&
+      bdMidnight.stored.blueprint === 'midnight',
+    JSON.stringify(bdMidnight)
+  );
+
+  const bdDefault = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#backdrop-options [data-backdrop="default"]').click();
+    const cs = getComputedStyle(document.querySelector('#workspace'));
+    return {
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      gridline: document.body.style.getPropertyValue('--grid-line').trim(),
+      computed: cs.backgroundColor,
+      stored: JSON.parse(localStorage.getItem('pdfAnnotator.backdrop') || '{}'),
+      prefs: window.__annotator.getDesignPrefs(),
+    };
+  });
+  record(
+    'Default backdrop clears the override so Blueprint falls back to its own ice-blue workspace tokens',
+    bdDefault.inline === '' &&
+      bdDefault.gridline === '' &&
+      bdDefault.computed === 'rgb(232, 240, 248)' &&
+      !('blueprint' in bdDefault.stored) &&
+      bdDefault.prefs.backdrop === 'default',
+    JSON.stringify(bdDefault)
+  );
+
+  // Each design remembers its own backdrop independently.
+  const bdPerDesign = await ev(() => {
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#backdrop-options [data-backdrop="dove"]').click();
+    const blueprintDove = getComputedStyle(document.querySelector('#workspace')).backgroundColor;
+    panel.querySelector('#design-options [data-design="reading-room"]').click();
+    const rrDefault = document.body.style.getPropertyValue('--workspace').trim();
+    panel.querySelector('#backdrop-options [data-backdrop="parchment"]').click();
+    const rrParchment = getComputedStyle(document.querySelector('#workspace')).backgroundColor;
+    panel.querySelector('#design-options [data-design="blueprint"]').click();
+    return {
+      blueprintDove,
+      rrDefault,
+      rrParchment,
+      blueprintRestored: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+      blueprintActive: panel.querySelector('[data-backdrop="dove"]').getAttribute('aria-checked'),
+      stored: JSON.parse(localStorage.getItem('pdfAnnotator.backdrop') || '{}'),
+    };
+  });
+  record(
+    'canvas backdrops are stored per design: Blueprint remembers Dove while Reading Room keeps its own Parchment choice',
+    bdPerDesign.blueprintDove === 'rgb(194, 210, 224)' &&
+      bdPerDesign.rrDefault === '' &&
+      bdPerDesign.rrParchment === 'rgb(234, 228, 214)' &&
+      bdPerDesign.blueprintRestored === 'rgb(194, 210, 224)' &&
+      bdPerDesign.blueprintActive === 'true' &&
+      bdPerDesign.stored.blueprint === 'dove' &&
+      bdPerDesign.stored['reading-room'] === 'parchment',
+    JSON.stringify(bdPerDesign)
+  );
+
+  // Native menus drive the same preferences across every window.
+  const findAppMenu = (...labels) => {
+    let items = (Menu.getApplicationMenu() || { items: [] }).items;
+    let found = null;
+    for (const label of labels) {
+      found = items.find((i) => i.label === label);
+      if (!found) return null;
+      items = found.submenu ? found.submenu.items : [];
+    }
+    return found;
+  };
+  const menuLabels = (Menu.getApplicationMenu() || { items: [] }).items.map((i) => i.label || i.role);
+  const designMenuLabels = ((findAppMenu('Design') || {}).submenu || { items: [] }).items.map((i) => i.label || i.type);
+  const pagesMenuLabels = ((findAppMenu('Pages') || {}).submenu || { items: [] }).items.map((i) => i.label || i.type);
+  const viewMenuLabels = ((findAppMenu('View') || {}).submenu || { items: [] }).items.map((i) => i.label || i.role || i.type);
+  record(
+    'menu bar gains a Pages menu, a Blueprint/Blackboard/Manuscript Design menu with Canvas Backdrop, and View additions (Actual Size, Fullscreen View); Find stays in Edit',
+    menuLabels.includes('Pages') &&
+      menuLabels.includes('Design') &&
+      pagesMenuLabels.includes('Clear Ink on Current Page') &&
+      pagesMenuLabels.includes('Insert Blank Page Before Current') &&
+      pagesMenuLabels.includes('Rotate Page Clockwise') &&
+      pagesMenuLabels.includes('Extract Page as PDF…') &&
+      designMenuLabels.includes('Design Style') &&
+      designMenuLabels.includes('Appearance') &&
+      designMenuLabels.includes('Theme') &&
+      designMenuLabels.includes('Canvas Backdrop') &&
+      viewMenuLabels.includes('Actual Size') &&
+      viewMenuLabels.includes('Fullscreen View (Hide UI)') &&
+      !!findAppMenu('Edit', 'Find in PDF…') &&
+      !!findAppMenu('Design', 'Canvas Backdrop', 'Dove') &&
+      !findAppMenu('Design', 'Canvas Backdrop', 'Parchment'),
+    JSON.stringify({ menuLabels, designMenuLabels, pagesMenuLabels: pagesMenuLabels.filter(Boolean), viewMenuLabels: viewMenuLabels.filter(Boolean) })
+  );
+
+  const manuscriptMenu = findAppMenu('Design', 'Design Style', 'Manuscript');
+  if (manuscriptMenu) manuscriptMenu.click();
+  await sleep(340);
+  const manuscriptMenuState = {
+    w1: await ev(() => ({
+      design: document.body.dataset.design,
+      stored: localStorage.getItem('pdfAnnotator.design'),
+      mode: window.__annotator.getDesignPrefs().mode,
+      theme: window.__annotator.getDesignPrefs().theme,
+    })),
+    w6: await evOn(w6, () => document.body.dataset.design),
+    checkedManuscript: !!(findAppMenu('Design', 'Design Style', 'Manuscript') || {}).checked,
+    checkedBlueprint: !!(findAppMenu('Design', 'Design Style', 'Blueprint') || {}).checked,
+  };
+  record(
+    'native Design → Design Style → Manuscript applies to every window and updates the radio checks',
+    manuscriptMenuState.w1.design === 'manuscript' &&
+      manuscriptMenuState.w1.stored === 'manuscript' &&
+      manuscriptMenuState.w1.mode === 'light' &&
+      manuscriptMenuState.w1.theme === 'navy' &&
+      manuscriptMenuState.w6 === 'manuscript' &&
+      manuscriptMenuState.checkedManuscript === true &&
+      manuscriptMenuState.checkedBlueprint === false,
+    JSON.stringify(manuscriptMenuState)
+  );
+
+  const creamMenu = findAppMenu('Design', 'Canvas Backdrop', 'Cream');
+  if (creamMenu) creamMenu.click();
+  await sleep(340);
+  const creamMenuState = {
+    w1: await ev(() => ({
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      computed: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+      prefs: window.__annotator.getDesignPrefs(),
+      checked: !!(document.querySelector('#backdrop-options [data-backdrop="cream"]') || {}).getAttribute && document.querySelector('#backdrop-options [data-backdrop="cream"]').getAttribute('aria-checked'),
+    })),
+    w6: await evOn(w6, () => ({
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      computed: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+    })),
+    checkedCream: !!(findAppMenu('Design', 'Canvas Backdrop', 'Cream') || {}).checked,
+  };
+  record(
+    'native Design → Canvas Backdrop → Cream applies the Manuscript backdrop to every window with the radio check in sync',
+    creamMenuState.w1.inline === '#efece3' &&
+      creamMenuState.w1.computed === 'rgb(239, 236, 227)' &&
+      creamMenuState.w1.prefs.backdrop === 'cream' &&
+      creamMenuState.w1.checked === 'true' &&
+      creamMenuState.w6.inline === '#efece3' &&
+      creamMenuState.w6.computed === 'rgb(239, 236, 227)' &&
+      creamMenuState.checkedCream === true,
+    JSON.stringify(creamMenuState)
+  );
+
+  const forestMenu = findAppMenu('Design', 'Theme', 'Forest');
+  if (forestMenu) forestMenu.click();
+  await sleep(240);
+  const forestApplied = await ev(() => ({
+    theme: document.body.dataset.theme,
+    storedTheme: localStorage.getItem('pdfAnnotator.accentTheme'),
+    prefs: window.__annotator.getDesignPrefs(),
+    themeHidden: document.querySelector('#theme-section').hidden,
+    label: document.querySelector('#theme-current-label').textContent,
+  }));
+  const blueprintAfterForest = findAppMenu('Design', 'Design Style', 'Blueprint');
+  if (blueprintAfterForest) blueprintAfterForest.click();
+  await sleep(320);
+  const forestLight = {
+    w1: await ev(() => {
+      const cs = getComputedStyle(document.body);
+      return {
+        design: document.body.dataset.design,
+        theme: document.body.dataset.theme,
+        accent: cs.getPropertyValue('--accent').trim(),
+        accentSoft: cs.getPropertyValue('--accent-soft').trim(),
+        themeHidden: document.querySelector('#theme-section').hidden,
+      };
+    }),
+    w6: await evOn(w6, () => ({
+      theme: document.body.dataset.theme,
+      design: document.body.dataset.design,
+    })),
+    checkedForest: !!(findAppMenu('Design', 'Theme', 'Forest') || {}).checked,
+    checkedNavy: !!(findAppMenu('Design', 'Theme', 'Navy') || {}).checked,
+  };
+  record(
+    'native menu Theme → Forest applies to all windows, updates checks, and restyles Reading Room / Blueprint (palette hidden on the maths designs with fixed accents)',
+    forestApplied.theme === 'forest' &&
+      forestApplied.storedTheme === 'forest' &&
+      forestApplied.prefs.theme === 'forest' &&
+      forestApplied.themeHidden === true &&
+      forestApplied.label === 'Forest' &&
+      forestLight.w1.design === 'blueprint' &&
+      forestLight.w1.theme === 'forest' &&
+      forestLight.w1.accent === '#1e6b4e' &&
+      forestLight.w1.accentSoft === '#e6f2ec' &&
+      forestLight.w1.themeHidden === false &&
+      forestLight.w6.theme === 'forest' &&
+      forestLight.w6.design === 'blueprint' &&
+      forestLight.checkedForest === true &&
+      forestLight.checkedNavy === false,
+    JSON.stringify({ forestApplied, forestLight })
+  );
+
+  const darkToggleItem = findAppMenu('Design', 'Appearance', 'Switch to Dark');
+  if (darkToggleItem) darkToggleItem.click();
+  await sleep(340);
+  const toggledDark = {
+    w1: await ev(() => ({
+      dark: document.body.classList.contains('theme-dark'),
+      storedMode: localStorage.getItem('pdfAnnotator.theme'),
+      brandColor: getComputedStyle(document.querySelector('#chrome .brand-mark')).color,
+    })),
+    w6: await evOn(w6, () => document.body.classList.contains('theme-dark')),
+    labelNow: (findAppMenu('Design', 'Appearance', 'Switch to Light') || {}).label,
+  };
+  const lightToggleItem = findAppMenu('Design', 'Appearance', 'Switch to Light');
+  if (lightToggleItem) lightToggleItem.click();
+  await sleep(340);
+  const toggledLight = {
+    w1: await ev(() => document.body.classList.contains('theme-dark')),
+    w6: await evOn(w6, () => document.body.classList.contains('theme-dark')),
+    storedMode: await ev(() => localStorage.getItem('pdfAnnotator.theme')),
+  };
+  record(
+    'Design → Appearance toggle (⇧⌘D) flips dark mode across windows, keeps the logo A white in the dark, and flips back',
+    toggledDark.w1.dark === true &&
+      toggledDark.w1.storedMode === 'dark' &&
+      toggledDark.w1.brandColor === 'rgb(255, 255, 255)' &&
+      toggledDark.w6 === true &&
+      toggledDark.labelNow === 'Switch to Light' &&
+      toggledLight.w1 === false &&
+      toggledLight.w6 === false &&
+      toggledLight.storedMode === 'light',
+    JSON.stringify({ toggledDark, toggledLight })
+  );
+
+  // A change made in the other window (Blackboard) propagates back live.
+  const blackboardFromW6 = await evOn(w6, () => {
+    window.__annotator.openDesignPanel();
+    document.querySelector('#design-options [data-design="blackboard"]').click();
+    window.__annotator.closeDesignPanel();
+    return {
+      design: document.body.dataset.design,
+      stored: localStorage.getItem('pdfAnnotator.design'),
+      prefs: window.__annotator.getDesignPrefs(),
+    };
+  });
+  await sleep(340);
+  const blackboardInW1 = await ev(() => ({
+    design: document.body.dataset.design,
+    mode: window.__annotator.getDesignPrefs().mode,
+    theme: window.__annotator.getDesignPrefs().theme,
+    blackboardChecked: document.querySelector('#design-options [data-design="blackboard"]').getAttribute('aria-checked'),
+    manuscriptChecked: document.querySelector('#design-options [data-design="manuscript"]').getAttribute('aria-checked'),
+    workspaceGrid: getComputedStyle(document.querySelector('#workspace')).backgroundImage,
+  }));
+  record(
+    'choosing Blackboard in the other window updates the first window live (graph grid, light, Forest kept)',
+    blackboardFromW6.design === 'blackboard' &&
+      blackboardFromW6.stored === 'blackboard' &&
+      blackboardFromW6.prefs.design === 'blackboard' &&
+      blackboardInW1.design === 'blackboard' &&
+      blackboardInW1.mode === 'light' &&
+      blackboardInW1.theme === 'forest' &&
+      blackboardInW1.blackboardChecked === 'true' &&
+      blackboardInW1.manuscriptChecked === 'false' &&
+      /gradient/.test(blackboardInW1.workspaceGrid),
+    JSON.stringify({ blackboardFromW6, blackboardInW1 })
+  );
+
+  // Set a full combination (Blackboard + Dark + Forest + a Blackboard
+  // backdrop) and confirm a brand-new window restores all of it on boot.
+  const setupBoot = await ev(() => {
+    window.__annotator.openDesignPanel();
+    const panel = document.querySelector('#design-panel');
+    panel.querySelector('#backdrop-options [data-backdrop="night"]').click();
+    panel.querySelector('#appearance-options [data-mode="dark"]').click();
+    window.__annotator.closeDesignPanel();
+    return window.__annotator.getDesignPrefs();
+  });
+  await sleep(300);
+  const w7 = global.__axiomTest.createWindow({ show: false, smoke: true });
+  trackWindow(w7, 'w7');
+  await waitWinReady(w7);
+  await sleep(260);
+  const w7Boot = await evOn(w7, () => ({
+    prefs: window.__annotator.getDesignPrefs(),
+    design: document.body.dataset.design,
+    theme: document.body.dataset.theme,
+    dark: document.body.classList.contains('theme-dark'),
+    inline: document.body.style.getPropertyValue('--workspace').trim(),
+    workspace: getComputedStyle(document.querySelector('#workspace')).backgroundColor,
+    brandColor: getComputedStyle(document.querySelector('#chrome .brand-mark')).color,
+    stored: {
+      design: localStorage.getItem('pdfAnnotator.design'),
+      mode: localStorage.getItem('pdfAnnotator.theme'),
+      theme: localStorage.getItem('pdfAnnotator.accentTheme'),
+      backdrop: localStorage.getItem('pdfAnnotator.backdrop'),
+    },
+  }));
+  await closeWin(w7);
+  record(
+    'a newly opened window restores the persisted Blackboard + Dark + Forest + Night backdrop combination on boot',
+    setupBoot.design === 'blackboard' &&
+      setupBoot.mode === 'dark' &&
+      setupBoot.theme === 'forest' &&
+      setupBoot.backdrop === 'night' &&
+      w7Boot.prefs.design === 'blackboard' &&
+      w7Boot.prefs.mode === 'dark' &&
+      w7Boot.prefs.theme === 'forest' &&
+      w7Boot.prefs.backdrop === 'night' &&
+      w7Boot.design === 'blackboard' &&
+      w7Boot.theme === 'forest' &&
+      w7Boot.dark === true &&
+      w7Boot.inline === '#141813' &&
+      w7Boot.workspace === 'rgb(20, 24, 19)' &&
+      w7Boot.brandColor === 'rgb(255, 255, 255)' &&
+      w7Boot.stored.design === 'blackboard' &&
+      w7Boot.stored.mode === 'dark' &&
+      w7Boot.stored.theme === 'forest' &&
+      JSON.parse(w7Boot.stored.backdrop).blackboard === 'night',
+    JSON.stringify({ setupBoot, w7Boot })
+  );
+
+  // Panel commands: the native Settings… / ⌘, command toggles the panel, and
+  // Escape closes it. Reset returns every window to Reading Room + Light + Navy
+  // with default backdrops.
+  const panelToggle = await ev(() => {
+    const wasOpen = window.__annotator.isDesignPanelOpen();
+    window.__annotator.runMenuCommand('design-menu');
+    const afterFirst = window.__annotator.isDesignPanelOpen();
+    window.__annotator.runMenuCommand('design-menu');
+    const afterSecond = window.__annotator.isDesignPanelOpen();
+    return { wasOpen, afterFirst, afterSecond };
+  });
+  record(
+    'design-menu command (Settings… / ⌘,) toggles the Design sheet',
+    panelToggle.wasOpen === false && panelToggle.afterFirst === true && panelToggle.afterSecond === false,
+    JSON.stringify(panelToggle)
+  );
+  const reopenedPanel = await ev(() => {
+    window.__annotator.openDesignPanel();
+    return window.__annotator.isDesignPanelOpen();
+  });
+  record('Design panel can be reopened from the Design menu', reopenedPanel === true);
+
+  const resetPick = await ev(() => {
+    document.querySelector('#design-reset').click();
+    const cs = getComputedStyle(document.body);
+    const ws = getComputedStyle(document.querySelector('#workspace'));
+    const panel = document.querySelector('#design-panel');
+    return {
+      prefs: window.__annotator.getDesignPrefs(),
+      design: document.body.dataset.design,
+      theme: document.body.dataset.theme,
+      dark: document.body.classList.contains('theme-dark'),
+      accent: cs.getPropertyValue('--accent').trim(),
+      accentSoft: cs.getPropertyValue('--accent-soft').trim(),
+      paper: cs.getPropertyValue('--paper').trim(),
+      chrome: cs.getPropertyValue('--chrome').trim(),
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      workspace: ws.backgroundColor,
+      stored: {
+        design: localStorage.getItem('pdfAnnotator.design'),
+        mode: localStorage.getItem('pdfAnnotator.theme'),
+        theme: localStorage.getItem('pdfAnnotator.accentTheme'),
+        backdrop: localStorage.getItem('pdfAnnotator.backdrop'),
+      },
+      checked: {
+        design: panel.querySelector('[data-design="reading-room"]').getAttribute('aria-checked'),
+        theme: panel.querySelector('[data-theme="navy"]').getAttribute('aria-checked'),
+        mode: panel.querySelector('[data-mode="light"]').getAttribute('aria-checked'),
+        backdrop: panel.querySelector('[data-backdrop="default"]').getAttribute('aria-checked'),
+      },
+    };
+  });
+  await sleep(340);
+  const resetOther = await evOn(w6, () => {
+    const cs = getComputedStyle(document.body);
+    return {
+      design: document.body.dataset.design,
+      theme: document.body.dataset.theme,
+      dark: document.body.classList.contains('theme-dark'),
+      accent: cs.getPropertyValue('--accent').trim(),
+      paper: cs.getPropertyValue('--paper').trim(),
+      inline: document.body.style.getPropertyValue('--workspace').trim(),
+      storedBackdrop: localStorage.getItem('pdfAnnotator.backdrop'),
+    };
+  });
+  const escapeClosed = await ev(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    return {
+      open: window.__annotator.isDesignPanelOpen(),
+      hidden: document.querySelector('#design-panel').hidden,
+      designButtonGone: !document.querySelector('#btn-design'),
+    };
+  });
+  record(
+    'Reset to Reading Room restores the default tokens, clears stored design choices and backdrops, syncs the other window, and Escape closes the sheet',
+    resetPick.prefs.design === 'reading-room' &&
+      resetPick.prefs.mode === 'light' &&
+      resetPick.prefs.theme === 'navy' &&
+      resetPick.prefs.backdrop === 'default' &&
+      resetPick.design === 'reading-room' &&
+      resetPick.theme === 'navy' &&
+      resetPick.dark === false &&
+      resetPick.accent === '#003e74' &&
+      resetPick.accentSoft === '#e8eef5' &&
+      resetPick.paper === '#faf8f4' &&
+      resetPick.chrome === '#faf8f4' &&
+      resetPick.inline === '' &&
+      resetPick.workspace === 'rgb(241, 238, 231)' &&
+      resetPick.stored.design === 'reading-room' &&
+      resetPick.stored.mode === 'light' &&
+      resetPick.stored.theme === 'navy' &&
+      resetPick.stored.backdrop === '{}' &&
+      resetPick.checked.design === 'true' &&
+      resetPick.checked.theme === 'true' &&
+      resetPick.checked.mode === 'true' &&
+      resetPick.checked.backdrop === 'true' &&
+      resetOther.design === 'reading-room' &&
+      resetOther.theme === 'navy' &&
+      resetOther.dark === false &&
+      resetOther.accent === '#003e74' &&
+      resetOther.paper === '#faf8f4' &&
+      resetOther.inline === '' &&
+      resetOther.storedBackdrop === '{}' &&
+      escapeClosed.open === false &&
+      escapeClosed.hidden === true &&
+      escapeClosed.designButtonGone === true,
+    JSON.stringify({ resetPick, resetOther, escapeClosed })
   );
   await closeWin(w6);
 
