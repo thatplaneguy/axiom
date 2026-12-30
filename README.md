@@ -1,12 +1,11 @@
 # Axiom
 
 Axiom is a lightweight desktop PDF annotator and notebook app built with Electron,
-HTML5 Canvas, PDF.js and pdf-lib. It is designed for pen tablets, Sidecar and mice:
-write smoothly on real PDFs or on fresh notebook pages, keep every annotation
-editable, and export a clean flattened PDF only when you ask for one.
+HTML5 Canvas, PDF.js and pdf-lib. It is designed primarily for setups that include writing tablets, or Sidecar with a supported iPad. 
 
 ## Features
-
+- **Support for Sidecar** - a focus mode that rotates the UI by 90º so that documents
+  can be annotated on in portrait mode with a suitable iPad and Apple Pencil. 
 - **Editable vector annotations** — every pen, fineliner, highlighter, shape and
   eraser action stays as vector strokes on high-DPI canvases. Annotations are
   saved in an editable sidecar (`data/library/<id>.ink.json`) next to the
@@ -25,12 +24,7 @@ editable, and export a clean flattened PDF only when you ask for one.
 - **Scribble to erase** — quickly scribble back and forth with the pen or
   fineliner to erase the strokes the gesture actually crosses or tightly
   touches, without switching tools; nearby ink outside the pen path stays.
-  Detection is tuned for fast or rounded zigzags (any angle), tight coils and
-  repeated loops, while leaving handwriting, single letters, signatures,
-  gentle waves, single circled annotations and drawn shapes alone. If nothing
-  is touched, or the gesture looks like writing, it is kept as ordinary ink.
-  Each erase is a single undo step.
-- **Eraser** — adjustable circular eraser that removes whole strokes it touches.
+ - **Eraser** — adjustable circular eraser that removes whole strokes it touches.
 - **Notebooks** — create notebooks with lined, squared, graph, dotted or
   isometric paper (with spacing options), add pages, and keep scrolling past
   the last page to append a new sheet automatically.
@@ -46,28 +40,9 @@ editable, and export a clean flattened PDF only when you ask for one.
 - **Zoom & fit** — zoom in/out with buttons, trackpad/pinch or shortcuts, Fit
   Width and Fit Page; page rendering is limited to nearby pages and cached
   thumbnails keep navigation responsive on long documents.
-- **Rotate & Focus (presentation mode)** — rotates the document 90° clockwise
-  in a fullscreen-friendly view with a right-to-left filmstrip and one compact
-  floating rail (also rotated to match the page text). The rail has tools,
-  three customisable colour slots plus a colour picker, zoom −/+ and Fit Page,
-  undo/redo and Exit. Tapping the active pen, fineliner or eraser again opens
-  that tool's size dropdown underneath it; leaving the mode returns you to the
-  page you were reading, and re-entering stays there.
 - **Fullscreen view** — hides all chrome and shows just the PDF with an
   unobtrusive exit button.
-- **Design studio** — four considered designs, each with a light and a dark
-  appearance and six accent themes (Navy, Cobalt, Vermilion, Forest, Plum,
-  Graphite). **Reading Room** (warm editorial paper, navy ink) stays the
-  default. **Blueprint** is a technical drafting grid with mono labels, and its
-  ice-blue backdrop can be refined with six curated canvas shades. **Blackboard**
-  is an ivory exercise book with a graph grid and red margin rule in light, and
-  a slate chalkboard with chalk-yellow accents and STIX serif maths glyphs in
-  dark. **Manuscript** is printed maths paper — cream or charcoal, STIX serif
-  headings, hairline rules and dark-red accents. Each design has six curated
-  canvas backdrop presets (no custom hex or sliders); grid tints adapt to the
-  chosen shade, and choices are remembered per design. Open **Axiom →
-  Settings…** (`⌘,`) or the **Design** menu; the centred sheet applies live to
-  every open window. **Reset to Reading Room** returns to the default look.
+- **Custom designs** - customisable themes and designs to suit your needs.
 
 ## Keyboard shortcuts
 
@@ -169,4 +144,4 @@ reclaim the space. The built bundle can be run through the same suite with
 
 ## License
 
-This project is open-source.
+This project is open-source and was made with the assistance of generative AI. 
